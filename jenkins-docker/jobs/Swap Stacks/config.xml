@@ -1,0 +1,72 @@
+<?xml version="1.1" encoding="UTF-8"?><flow-definition plugin="workflow-job@2.36">
+  <actions>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@1.5.1"/>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@1.5.1">
+      <jobProperties/>
+      <triggers/>
+      <parameters/>
+      <options/>
+    </org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction>
+  </actions>
+  <description/>
+  <keepDependencies>false</keepDependencies>
+  <properties/>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps@2.78">
+    <script>import groovy.json.*;
+pipeline {
+    agent any
+    stages {
+                stage('Retrieve Build Spec') {
+            steps {
+                script {
+                    def result = build job: 'Retrieve Build Spec'
+                    retrieveBuildSpecId = result.number
+                }
+                script {
+                    copyArtifacts filter: '*', projectName: 'Retrieve Build Spec', selector: specific(""+retrieveBuildSpecId)
+                    sh 'cat build-spec.json'
+                    sh 'cat pipeline_git_commit.txt'
+                    sh 'pwd'
+                    def buildSpec = new JsonSlurper().parse(new File('/var/jenkins_home/workspace/Swap Stacks/build-spec.json'))
+                    println(buildSpec)
+                    ami_id = buildSpec.terraform_vars[0].ami_id
+                    infrastructure_git_hash = buildSpec.infrastructure_git_hash
+                    println("AMI : " + ami_id)
+                }
+            }
+        }
+        stage('Acquire and lock deployment state') {
+            steps {
+                script {
+                    def stacksJson
+                    def result = build job: 'Retrieve Deployment State'
+                    retrieveDepStateId = result.number
+                    copyArtifacts filter: '*', projectName: 'Retrieve Deployment State', selector: specific(""+retrieveDepStateId)
+                    sh 'cat stacks.json'
+                    stacksJson = new File('/var/jenkins_home/workspace/Retrieve Deployment State/stacks.json').text
+                    def stacks = new JsonSlurperClassic().parseText(stacksJson)
+                    def prod = stacks.environments.prod
+                    println(stacks.environments.next_prod)
+                    println(stacks.environments.prod)
+                    stacks.environments.prod = stacks.environments.next_prod
+                    stacks.environments.next_prod = prod
+                    def target_prod_stack = stacks.environments.prod
+                    def target_next_prod_stack = stacks.environments.next_prod
+                    println(target_prod_stack)
+                    println(target_next_prod_stack)
+                    stacksJson = JsonOutput.toJson(stacks)
+                    println(stacksJson)
+                     build job: 'Move Prod DNS Pointer', parameters: [[$class: 'StringParameterValue', name: 'target_prod_stack', value: target_prod_stack],[$class: 'StringParameterValue', name: 'target_next_prod_stack', value: target_next_prod_stack],[$class: 'StringParameterValue', name: 'infrastructure_git_hash', value: infrastructure_git_hash]]
+                    println("Moved pointer")
+                    build job: 'Write Stack State', parameters: [[$class: 'StringParameterValue', name: 'stacks_json', value: stacksJson]]
+                }
+            }
+        }
+    }
+}
+</script>
+    <sandbox>true</sandbox>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

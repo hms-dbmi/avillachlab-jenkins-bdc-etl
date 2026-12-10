@@ -1,0 +1,124 @@
+<?xml version="1.1" encoding="UTF-8"?><flow-definition plugin="workflow-job@2.36">
+  <actions>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@1.5.1"/>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@1.5.1">
+      <jobProperties/>
+      <triggers/>
+      <parameters/>
+      <options/>
+    </org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction>
+  </actions>
+  <description/>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>deployment_git_hash</name>
+          <description/>
+          <defaultValue/>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>dataset_s3_object_key</name>
+          <description/>
+          <defaultValue/>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>destigmatized_dataset_s3_object_key</name>
+          <description/>
+          <defaultValue/>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>genomic_dataset_s3_object_key</name>
+          <description/>
+          <defaultValue/>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps@2.80">
+    <script>import groovy.json.JsonSlurper;
+
+def retrieveDepStateId
+def stacksJson
+def ami_id
+def __unused__dataset_s3_object_key
+def target_stack
+def infrastructure_git_hash
+pipeline {
+    agent any 
+    stages {
+        stage('Retrieve Build Spec') { 
+            steps {
+                script {
+                    def result = build job: 'Retrieve Build Spec'
+                    retrieveBuildSpecId = result.number
+                }
+                script {
+                    copyArtifacts filter: '*', projectName: 'Retrieve Build Spec', selector: specific(""+retrieveBuildSpecId)
+                    sh 'cat build-spec.json'
+                    sh 'cat pipeline_git_commit.txt'
+                    sh 'pwd'
+                    def buildSpec = new JsonSlurper().parse(new File('/var/jenkins_home/workspace/Deployment Pipeline/build-spec.json'))
+                    println(buildSpec)
+                    ami_id = buildSpec.terraform_vars[0].ami_id
+                    __unused__dataset_s3_object_key = buildSpec.terraform_vars[0].dataset_s3_object_key
+                    infrastructure_git_hash = buildSpec.infrastructure_git_hash
+                    println("AMI : " + ami_id)
+                    println("__unused__DATASET : " + __unused__dataset_s3_object_key)
+                }
+            }
+        }
+        stage('Acquire and lock deployment state') { 
+            steps {
+                script {
+                    def result = build job: 'Retrieve Deployment State'
+                    retrieveDepStateId = result.number
+                }
+                script {
+                    copyArtifacts filter: '*', projectName: 'Retrieve Deployment State', selector: specific(""+retrieveDepStateId)
+                    sh 'cat stacks.json'
+                    stacksJson = new File('/var/jenkins_home/workspace/Deployment Pipeline/stacks.json').text
+                }
+            }
+        }
+        stage('Teardown and Rebuild Stage Environment') { 
+            steps {
+                script {
+                    target_stack = new JsonSlurper().parseText(stacksJson).environments.next_prod
+                    def result = build job: 'Teardown and Rebuild Stage Environment', parameters: [[$class: 'StringParameterValue', name: 'ami_id', value: ami_id],[$class: 'StringParameterValue', name: 'target_stack', value: target_stack],[$class: 'StringParameterValue', name: 'dataset_s3_object_key', value: env.dataset_s3_object_key],[$class: 'StringParameterValue', name: 'destigmatized_dataset_s3_object_key', value: env.destigmatized_dataset_s3_object_key],[$class: 'StringParameterValue', name: 'genomic_dataset_s3_object_key', value: env.genomic_dataset_s3_object_key],[$class: 'StringParameterValue', name: 'deployment_git_hash', value: env.deployment_git_hash],[$class: 'StringParameterValue', name: 'infrastructure_git_hash', value: infrastructure_git_hash]]
+                }
+            }
+        }
+        stage('Update bucket policy') {
+            steps {
+                script {
+                    def result = build job: 'Update Bucket Policy', parameters: [[$class: 'StringParameterValue', name: 'target_stack', value: target_stack],[$class: 'StringParameterValue', name: 'stack_githash', value: env.deployment_git_hash]]
+                }
+            }
+        }
+        stage('Await Initialization') {
+            steps {
+                script {
+                    def result = build job: 'Await Initialization', parameters: [[$class: 'StringParameterValue', name: 'target_stack', value: target_stack],[$class: 'StringParameterValue', name: 'infrastructure_git_hash', value: infrastructure_git_hash]]
+                }
+            }
+        }
+        stage('Update and unlock deployment state') {
+            steps {
+                script {
+                    def result = build job: 'Write Stack State', parameters: [[$class: 'StringParameterValue', name: 'stacks_json', value: stacksJson]]
+                }
+            }
+        }
+    }
+}</script>
+    <sandbox>true</sandbox>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

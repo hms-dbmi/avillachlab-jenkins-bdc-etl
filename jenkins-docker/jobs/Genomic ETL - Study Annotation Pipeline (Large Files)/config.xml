@@ -1,0 +1,277 @@
+<?xml version="1.1" encoding="UTF-8"?><flow-definition plugin="workflow-job@1189.va_d37a_e9e4eda_">
+  <actions>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@2.2064.v5eef7d0982b_e"/>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@2.2064.v5eef7d0982b_e">
+      <jobProperties/>
+      <triggers/>
+      <parameters/>
+      <options/>
+    </org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction>
+  </actions>
+  <description/>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>ROLE_ARN</name>
+          <defaultValue>$arn_role_app</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>infrastructure_git_hash</name>
+          <defaultValue>fabe80ec4b8ee71237df7b8e46b3055d117fc140</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>deployment_git_hash</name>
+          <defaultValue>4671799c658dbe6be78f2b680214df2b76a91adc</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>ami_id</name>
+          <description>AMI with pre-installed bcftools/vep/python script</description>
+          <defaultValue>ami-0beb18be2eb60ae5b</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>study_id</name>
+          <defaultValue>phs001599</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>study_name</name>
+          <description>study acronym/name. Case sensitive - should match the case in the file naming</description>
+          <defaultValue>Boston-Brazil_SCD</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>has_consent_group</name>
+          <description>select only if there is an indicated consent group for the data</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>study_consent_group</name>
+          <description>leave blank if none indicated, consent group if otherwise i.e. c1</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>input_s3_account</name>
+          <choices class="java.util.Arrays$ArrayList">
+            <a class="string-array">
+              <string>600168050588</string>
+              <string>714862078411</string>
+            </a>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>input_s3_bucket</name>
+          <description>s3 bucket which holds the vcf files to be annotated</description>
+          <defaultValue>nih-nhlbi-topmed-released-phs001599-c1</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>output_s3_bucket</name>
+          <description>s3 bucket where the output should reside</description>
+          <defaultValue>avillach-biodatacatalyst-deployments-3drb48r</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>terminate_on_completion</name>
+          <description>set to false to keep all ec2s and configuration files for debugging</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.TextParameterDefinition>
+          <name>large_chroms</name>
+          <description>Remove chroms from list if their files are not large enough to require a static instance. Please note format of entries should be chromN; for correct parsing</description>
+          <defaultValue>chrom1;
+chrom2;
+chrom3;
+chrom4;
+chrom5;
+chrom6;
+chrom7;
+chrom8;
+chrom9;
+chrom10;
+chrom11;
+chrom12;
+chrom13;
+chrom14;
+chrom15;
+chrom16;
+chrom17;
+chrom18;
+chrom19;
+chrom20;
+chrom21;
+chrom22;
+chromX;</defaultValue>
+          <trim>false</trim>
+        </hudson.model.TextParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps@2660.2664.v4c114e93f4c1">
+    <script>pipeline {
+    agent any
+
+    stages {
+        stage('Generating Config Files') {
+            steps {
+                script {
+                    def configRuns = [: ]
+                    for (int i = 1; i &lt; 24; i++) {
+                        def chrom_number = i
+                        if (i == 23) {
+                            chrom_number = 'X'
+                        }
+                        def consent_group_tag = ''
+                        if (params.has_consent_group) {
+                            consent_group_tag = '.' + params.study_consent_group
+                        }
+                        configRuns["configRuns${i}"] = {
+                            build job: 'Genomic ETL - Create Configuration Files for EC2',
+                            parameters: [
+                                string(name: 'infrastructure_git_hash', value: params.infrastructure_git_hash),
+                                string(name: 'study_id', value: params.study_id),
+                                string(name: 'consent_group_tag', value: "${consent_group_tag}"),
+                                string(name: 'chrom_number', value: "${chrom_number}")
+                            ]
+                        }
+                    }
+                    parallel configRuns
+                }
+            }
+        }
+        stage('Standing Up EC2s and Generating Annotated Files') {
+            steps {
+                script {
+                    def standupRuns = [: ]
+                    for (int i = 1; i &lt; 24; i++) {
+                        def chrom_number = i
+                        if (i == 23) {
+                            chrom_number = 'X'
+                        }
+                        def consent_group_tag = ''
+                        if (params.has_consent_group) {
+                            consent_group_tag = '.' + params.study_consent_group
+                        }
+                        if (params.large_chroms.indexOf('chrom' + "${chrom_number}" + ';') &gt; -1) {
+                            standupRuns["standupRuns${i}"] = {
+                                build job: 'Genomic ETL - Stand Up Annotation Pipeline EC2 (Static)',
+                                parameters: [
+                                    string(name: 'ROLE_ARN', value: params.ROLE_ARN),
+                                    string(name: 'ami_id', value: params.ami_id),
+                                    string(name: 'infrastructure_git_hash', value: params.infrastructure_git_hash),
+                                    string(name: 'deployment_git_hash', value: params.deployment_git_hash),
+                                    string(name: 'input_s3_account', value: params.input_s3_account),
+                                    string(name: 'input_s3_bucket', value: params.input_s3_bucket),
+                                    string(name: 'output_s3_bucket', value: params.output_s3_bucket),
+                                    string(name: 'study_id', value: params.study_id),
+                                    string(name: 'study_name', value: params.study_name),
+                                    string(name: 'consent_group_tag', value: "${consent_group_tag}"),
+                                    string(name: 'chrom_number', value: "${chrom_number}"),
+                                    string(name: 'study_consent_group', value: params.study_consent_group), [$class: 'BooleanParameterValue', name: 'terminate_on_completion', value: params.terminate_on_completion]
+                                ]
+                            }
+
+                        } else {
+                            standupRuns["standupRuns${i}"] = {
+                                build job: 'Genomic ETL - Stand Up Annotation Pipeline EC2',
+                                parameters: [
+                                    string(name: 'ROLE_ARN', value: params.ROLE_ARN),
+                                    string(name: 'ami_id', value: params.ami_id),
+                                    string(name: 'infrastructure_git_hash', value: params.infrastructure_git_hash),
+                                    string(name: 'deployment_git_hash', value: params.deployment_git_hash),
+                                    string(name: 'input_s3_account', value: params.input_s3_account),
+                                    string(name: 'input_s3_bucket', value: params.input_s3_bucket),
+                                    string(name: 'output_s3_bucket', value: params.output_s3_bucket),
+                                    string(name: 'study_id', value: params.study_id),
+                                    string(name: 'study_name', value: params.study_name),
+                                    string(name: 'consent_group_tag', value: "${consent_group_tag}"),
+                                    string(name: 'chrom_number', value: "${chrom_number}"),
+                                    string(name: 'study_consent_group', value: params.study_consent_group), [$class: 'BooleanParameterValue', name: 'terminate_on_completion', value: params.terminate_on_completion]
+                                ]
+                            }
+
+                        }
+                    }
+                    parallel standupRuns
+                }
+            }
+        }
+        stage('Create Study Json') {
+            steps {
+                script {
+                    def consent_group_tag = ''
+                    if (params.has_consent_group) {
+                        consent_group_tag = '.' + params.study_consent_group
+                    }
+                    build job: 'Genomic ETL - Create Study Json',
+                        parameters: [
+                            string(name: 'ROLE_ARN', value: params.ROLE_ARN),
+                            string(name: 'output_s3_bucket', value: params.output_s3_bucket),
+                            string(name: 'study_id', value: params.study_id),
+                            string(name: 'study_name', value: params.study_name),
+                            string(name: 'consent_group_tag', value: "${consent_group_tag}")
+                        ]
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                echo 'Start termination block'
+                if (params.terminate_on_completion) {
+                    echo 'Terminating ec2s'
+                    def termRuns = [: ]
+                    for (int i = 1; i &lt; 24; i++) {
+                        def chrom_number = i
+                        if (i == 23) {
+                            chrom_number = 'X'
+                        }
+                        def consent_group_tag = ''
+                        if (params.has_consent_group) {
+                            consent_group_tag = '.' + params.study_consent_group
+                        }
+                        termRuns["termRuns${i}"] = {
+                            build job: 'Genomic ETL - Terminate and Clean Up Annotation Pipeline EC2',
+                            parameters: [
+                                string(name: 'ROLE_ARN', value: params.ROLE_ARN),
+                                string(name: 'infrastructure_git_hash', value: params.infrastructure_git_hash),
+                                string(name: 'deployment_git_hash', value: params.deployment_git_hash.substring(0, 7)),
+                                string(name: 'study_id', value: params.study_id),
+                                string(name: 'chrom_number', value: "${chrom_number}"),
+                                string(name: 'consent_group_tag', value: "${consent_group_tag}"),
+                                string(name: 'output_s3_bucket', value: params.output_s3_bucket)
+                            ]
+                        }
+                    }
+                    parallel termRuns
+                }
+                echo 'End termination block'
+
+            }
+        }
+
+        cleanup {
+            script {
+                def consent_group_tag = ''
+                if (params.has_consent_group) {
+                    consent_group_tag = '.' + params.study_consent_group
+                }
+                emailext body: 'Pipeline for ' + params.study_id + "${consent_group_tag} has halted with a status of " + currentBuild.currentResult + '. View logs at ' + env.BUILD_URL,
+                    subject: params.study_name + ' Study Pipeline',
+                    to: 'sharra_neely@hms.harvard.edu'
+            }
+        }
+    }
+}</script>
+    <sandbox>false</sandbox>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

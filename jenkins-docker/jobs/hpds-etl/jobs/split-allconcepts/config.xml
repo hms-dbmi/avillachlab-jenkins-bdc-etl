@@ -1,0 +1,163 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<flow-definition plugin="workflow-job@1540.v295eccc9778f">
+  <actions>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@2.2255.v56a_15e805f12"/>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@2.2255.v56a_15e805f12">
+      <jobProperties>
+        <string>hudson.plugins.copyartifact.CopyArtifactPermissionProperty</string>
+        <string>jenkins.model.BuildDiscarderProperty</string>
+      </jobProperties>
+      <triggers/>
+      <parameters>
+        <string>SKIP_TESTS</string>
+        <string>PREBUILT_IMAGE_TAR</string>
+        <string>INPUT</string>
+        <string>OUTPUT</string>
+        <string>POOL_MAILBOX</string>
+        <string>ENV</string>
+        <string>ABBREVIATION</string>
+        <string>RUN_ID</string>
+        <string>STUDY_ID</string>
+        <string>JOB_TIMEOUT_SECONDS</string>
+        <string>PREFLIGHT_ONLY</string>
+        <string>ROOT_VOLUME_GB</string>
+        <string>MAPPING</string>
+        <string>POOL_INSTANCE_ID</string>
+        <string>RETRY_ON_INFRA</string>
+        <string>INSTANCE_TYPE</string>
+      </parameters>
+      <options/>
+    </org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction>
+  </actions>
+  <description></description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>30</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>30</artifactNumToKeep>
+        <removeLastBuild>false</removeLastBuild>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
+    <hudson.plugins.copyartifact.CopyArtifactPermissionProperty plugin="copyartifact@770.va_6c69e063442">
+      <projectNameList>
+        <string>*</string>
+      </projectNameList>
+    </hudson.plugins.copyartifact.CopyArtifactPermissionProperty>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>STUDY_ID</name>
+          <description>--study-id: the phs###### study identifier</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>ABBREVIATION</name>
+          <description>--abbreviation: study abbreviated name</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>INPUT</name>
+          <description>--input: S3 URI of the study allConcepts CSV</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>MAPPING</name>
+          <description>--mapping: S3 URI of the hpds_id_mapping.csv from participants-migration</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>OUTPUT</name>
+          <description>--output: root of the per-study folders; split files go to {output}/{study_id}/allConcepts/c{code}/. Must be an s3:// URI (or a path under /reports): any other local path resolves inside the runner container and is destroyed with the instance.</description>
+          <defaultValue>s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/BAM_testing/</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>RUN_ID</name>
+          <description>Correlation id. Blank uses a sanitised BUILD_TAG.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>INSTANCE_TYPE</name>
+          <description>Runner instance type.</description>
+          <defaultValue>r6i.large</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>ROOT_VOLUME_GB</name>
+          <description>Runner root volume in GiB. It holds the per-consent spool, roughly the input size; the migration orchestrator sizes it for large studies.</description>
+          <defaultValue>50</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>JOB_TIMEOUT_SECONDS</name>
+          <description>How long to wait for the runner before giving up (monitor exits 124)</description>
+          <defaultValue>3600</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>PREBUILT_IMAGE_TAR</name>
+          <description>Runner image tarball already under s3://&lt;stack bucket&gt;/etl-runner/container/ (the orchestrator sets this). Skips Build JAR and Package runner image, and the tarball is not deleted afterwards. Blank builds and uploads a fresh image.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>POOL_INSTANCE_ID</name>
+          <description>Runner-pool worker to run on (the orchestrator sets this, with POOL_MAILBOX). Blank provisions a fresh runner.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>POOL_MAILBOX</name>
+          <description>The runner pool&apos;s mailbox root, s3://&lt;bucket&gt;/etl-runner/pools/&lt;pool-id&gt; (runner-pool output mailbox_s3_prefix).</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>SKIP_TESTS</name>
+          <description>Skip the JAR test suites.</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>RETRY_ON_INFRA</name>
+          <description>Retry once on exit 4 (INFRASTRUCTURE_ERROR).</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>PREFLIGHT_ONLY</name>
+          <description>Validate the input layout and stop, without provisioning anything</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>ENV</name>
+          <description>Target environment. Selects etl-runners/environments/&lt;ENV&gt;.tfvars.</description>
+          <choices>
+            <string>development</string>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition" plugin="workflow-cps@4046.v90b_1b_9edec67">
+    <scm class="hudson.plugins.git.GitSCM" plugin="git@5.7.0">
+      <configVersion>2</configVersion>
+      <userRemoteConfigs>
+        <hudson.plugins.git.UserRemoteConfig>
+          <url>https://github.com/hms-dbmi/pic-sure-hpds-etl.git</url>
+          <credentialsId>git</credentialsId>
+        </hudson.plugins.git.UserRemoteConfig>
+      </userRemoteConfigs>
+      <branches>
+        <hudson.plugins.git.BranchSpec>
+          <name>*/BAM-microservices</name>
+        </hudson.plugins.git.BranchSpec>
+      </branches>
+      <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations>
+      <submoduleCfg class="empty-list"/>
+      <extensions/>
+    </scm>
+    <scriptPath>etl-runners/split-allconcepts/Jenkinsfile</scriptPath>
+    <lightweight>true</lightweight>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

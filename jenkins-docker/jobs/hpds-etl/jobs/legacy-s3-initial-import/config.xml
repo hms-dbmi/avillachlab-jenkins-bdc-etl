@@ -1,0 +1,389 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<project>
+  <actions/>
+  <description></description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.BooleanParameterDefinition>
+          <name>DRY_RUN</name>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>ONLY_PREFIXES</name>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>FORCE</name>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <scm class="hudson.scm.NullSCM"/>
+  <canRoam>true</canRoam>
+  <disabled>false</disabled>
+  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>
+  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
+  <jdk>(System)</jdk>
+  <triggers/>
+  <concurrentBuild>false</concurrentBuild>
+  <builders>
+    <hudson.tasks.Shell>
+      <command>#!/bin/bash
+# legacy-s3-stage — ONE-TIME INITIAL IMPORT (Phase 0). Throwaway Jenkins job: paste into an &quot;Execute shell&quot; step.
+#
+# Copies s3://avillach-73-bdcatalyst-etl/ into s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/ in
+# right-sized BATCHES, the way the production allConcepts transfer job moves data:
+#   list + download with the assumed cross-account role -&gt; sha256 -&gt; upload with the Jenkins identity -&gt; delete.
+# Same selection as the nightly job (configs/stage-excludes.txt): everything except the HPDS build output, with the
+# dictionary DB dumps (general/hpds/javabin/dictionary_db_*.tar) included. Current object versions only.
+#
+# Disk: each top-level prefix (section) is split into units (whole folders while they fit, otherwise subfolders /
+# the folder&apos;s own files / single files) packed into batches of at most BATCH_GB. A batch is downloaded, uploaded
+# and deleted before the next one, and only starts if at least HEADROOM_GB stays free after it lands. So the
+# workspace never holds more than one batch (a single object larger than BATCH_GB is its own batch).
+#
+# Manifest: every batch writes a part in the nightly stage.py format under _staging/initial-import/parts/; at the
+# end they are combined into _staging/manifest.jsonl.gz + _staging/latest.json, so the nightly job treats
+# everything imported as already mirrored and copies only changes.
+#
+# Re-runnable: every finished batch records its units under _staging/initial-import/done/; a re-run skips them
+# (FORCE=true ignores them). Do not create/run the nightly legacy-s3-stage job until this has finished.
+#
+# Job parameters (optional; Jenkins exposes them as environment variables):
+#   DRY_RUN=true     list sections with objects, size and batch plan; copy and write nothing
+#   ONLY_PREFIXES    space/comma-separated top-level prefixes, e.g. &quot;general/ fhs/&quot; (no finalize unless FINALIZE)
+#   BATCH_GB         maximum data per batch on local disk (default 250)
+#   HEADROOM_GB      free disk that must remain after a batch lands (default 100)
+#   FORCE=true       ignore done markers; overwrite an existing manifest at finalize
+#   FINALIZE=true    combine the parts into the manifest even if this run did not cover every section
+#   CONCURRENCY      parallel S3 requests per transfer (default 32); PARALLEL_UNITS transfers at once (default 4)
+set -euo pipefail
+
+ASSUME_ROLE_ARN=&quot;${ASSUME_ROLE_ARN:-arn:aws:iam::736265540791:role/curated-datasets-s3-role}&quot;
+ASSUME_ROLE_MAX_DURATION=&quot;${ASSUME_ROLE_MAX_DURATION:-14400}&quot;
+SRC_BUCKET=&quot;${SRC_BUCKET:-avillach-73-bdcatalyst-etl}&quot;
+DEST_BUCKET=&quot;${DEST_BUCKET:-bdc-etl-data-d0d6191}&quot;
+DEST_PREFIX=&quot;${DEST_PREFIX:-avillach-73-bdcatalyst-etl/}&quot;
+SKIP_ASSUME=&quot;${SKIP_ASSUME:-false}&quot;         # tests only (local S3, no STS)
+
+DRY_RUN=&quot;${DRY_RUN:-false}&quot;
+ONLY_PREFIXES=&quot;${ONLY_PREFIXES:-}&quot;
+FORCE=&quot;${FORCE:-false}&quot;
+FINALIZE=&quot;${FINALIZE:-false}&quot;
+CONCURRENCY=&quot;${CONCURRENCY:-32}&quot;
+PARALLEL_UNITS=&quot;${PARALLEL_UNITS:-4}&quot;
+BATCH_GB=&quot;${BATCH_GB:-250}&quot;
+HEADROOM_GB=&quot;${HEADROOM_GB:-100}&quot;
+GiB=1073741824
+BATCH_BYTES=&quot;${BATCH_BYTES:-$(( BATCH_GB * GiB ))}&quot;     # tests override in bytes
+HEADROOM_BYTES=&quot;${HEADROOM_BYTES:-$(( HEADROOM_GB * GiB ))}&quot;
+
+DEST_ROOT=&quot;s3://${DEST_BUCKET}/${DEST_PREFIX}&quot;
+STATE=&quot;${DEST_ROOT}_staging/&quot;
+IMPORT_STATE=&quot;${STATE}initial-import/&quot;
+RUN_ID=&quot;initial-import-${BUILD_NUMBER:-$(date -u +%Y%m%dT%H%M%SZ)}&quot;
+STARTED_AT=&quot;$(date -u +%Y-%m-%dT%H:%M:%SZ)&quot;
+
+WORK=&quot;${WORKSPACE:-$PWD}/initial-import&quot;
+CHUNK=&quot;$WORK/chunk&quot;
+DONE_DIR=&quot;$WORK/done&quot;
+SUMMARY=&quot;$WORK/summary.tsv&quot;
+rm -rf &quot;$CHUNK&quot; &quot;$DONE_DIR&quot;; mkdir -p &quot;$WORK&quot; &quot;$DONE_DIR&quot;
+
+cat &gt; &quot;$WORK/aws-config&quot; &lt;&lt;EOF
+[default]
+region = us-east-1
+retry_mode = adaptive
+max_attempts = 10
+
+s3 =
+    max_concurrent_requests = ${CONCURRENCY}
+    max_queue_size = 10000
+    multipart_threshold = 64MB
+    multipart_chunksize = 64MB
+EOF
+export AWS_CONFIG_FILE=&quot;$WORK/aws-config&quot;
+TRANSFER_OPTS=&quot;--no-progress --only-show-errors --cli-read-timeout 900&quot;
+export TRANSFER_OPTS
+
+assume_role() {
+  [[ &quot;$SKIP_ASSUME&quot; == &quot;true&quot; ]] &amp;&amp; return 0
+  local creds
+  creds=&quot;$(aws sts assume-role --role-arn &quot;$ASSUME_ROLE_ARN&quot; --role-session-name &quot;jenkins-import-$(date +%s)&quot; \
+             --duration-seconds &quot;$ASSUME_ROLE_MAX_DURATION&quot; \
+             --query &apos;Credentials.[AccessKeyId,SecretAccessKey,SessionToken]&apos; --output text)&quot;
+  read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN &lt;&lt;&lt; &quot;$creds&quot;
+  export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+}
+# fresh assumed-role credentials in a subshell; the Jenkins identity (used for uploads) stays untouched
+run_assumed() { ( assume_role; &quot;$@&quot; ); }
+
+log() { echo &quot;[$(date -u +%H:%M:%S)] $*&quot;; }
+gb() { awk -v b=&quot;$1&quot; &apos;BEGIN { printf &quot;%.1f&quot;, b / 1073741824 }&apos;; }
+free_bytes() { df -Pk &quot;$WORK&quot; | awk &apos;NR == 2 { printf &quot;%.0f&quot;, $4 * 1024 }&apos;; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# list_source &lt;prefix&gt; &lt;delimiter|&quot;&quot;&gt; &gt; tsv : key \t size \t etag \t last_modified (current versions only)
+list_source() {
+  local delim=()
+  [[ -n &quot;$2&quot; ]] &amp;&amp; delim=(--delimiter &quot;$2&quot;)
+  run_assumed aws s3api list-objects-v2 --bucket &quot;$SRC_BUCKET&quot; --prefix &quot;$1&quot; &quot;${delim[@]}&quot; \
+    --query &apos;Contents[].[Key,Size,ETag,LastModified]&apos; --output text \
+    | awk -F &apos;\t&apos; &apos;NF == 4 { print }&apos;
+}
+
+# filter_listing &lt;kind&gt; &lt; tsv &gt; tsv : the same selection as configs/stage-excludes.txt
+filter_listing() {
+  case &quot;$1&quot; in
+    general) awk -F &apos;\t&apos; &apos;$1 !~ /^general\/(hpds|completed|removearic|loading_staging|javabin)\// &amp;&amp;
+                           $1 != &quot;general/octfixallconcepts.csv&quot;&apos; ;;
+    dumps)   awk -F &apos;\t&apos; &apos;$1 ~ /^general\/hpds\/javabin\/dictionary_db_[^\/]*\.tar$/&apos; ;;
+    *)       cat ;;
+  esac
+}
+
+# plan_batches &lt;listing&gt; &lt;sync prefix&gt; &lt;singles 0|1&gt; &lt;done units file&gt; &gt; plan
+#   plan line: batch_no \t type \t path \t bytes \t objects     (path relative to the sync prefix)
+#   R &lt;dir&gt;  whole folder (recursive)     F &lt;dir&gt;  the folder&apos;s own files only     S &lt;file&gt;  one object
+#   Folders that fit in a batch stay whole; larger ones are split. singles=1 plans only S units (sections whose
+#   sync prefix also holds objects that must not be copied: the dumps, the bucket root).
+plan_batches() {
+  awk -F &apos;\t&apos; -v B=&quot;$BATCH_BYTES&quot; -v plen=&quot;${#2}&quot; -v singles=&quot;$3&quot; &apos;
+    function unit(t, p, b, c) {
+      if ((t &quot;\t&quot; p) in done) return
+      if (cur &gt; 0 &amp;&amp; cur + b &gt; B) { bn++; cur = 0 }
+      cur += b
+      print bn &quot;\t&quot; t &quot;\t&quot; p &quot;\t&quot; b &quot;\t&quot; c
+    }
+    function emit(d,   i) {
+      if (!singles &amp;&amp; tot[d] &lt;= B) { unit(&quot;R&quot;, d, tot[d], cnt[d]); return }
+      if (fc[d] &gt; 0) {
+        if (!singles &amp;&amp; fb[d] &lt;= B) unit(&quot;F&quot;, d, fb[d], fc[d])
+        else for (i = 1; i &lt;= fc[d]; i++) unit(&quot;S&quot;, file[d, i], fsize[d, i], 1)
+      }
+      for (i = 1; i &lt;= nk[d]; i++) emit(kid[d, i])
+    }
+    BEGIN { bn = 1 }
+    FILENAME == ARGV[1] { done[$0] = 1; next }
+    {
+      r = substr($1, plen + 1); s = $2 + 0
+      n = split(r, seg, &quot;/&quot;); d = &quot;&quot;
+      tot[&quot;&quot;] += s; cnt[&quot;&quot;]++
+      for (i = 1; i &lt; n; i++) {
+        c = (d == &quot;&quot; ? seg[i] : d &quot;/&quot; seg[i])
+        if (!(c in tot)) { nk[d]++; kid[d, nk[d]] = c }
+        tot[c] += s; cnt[c]++; d = c
+      }
+      fb[d] += s; fc[d]++; file[d, fc[d]] = r; fsize[d, fc[d]] = s
+    }
+    END { if (NR &gt; 0 &amp;&amp; cnt[&quot;&quot;] &gt; 0) emit(&quot;&quot;) }&apos; &quot;$4&quot; &quot;$1&quot;
+}
+
+# fetch_unit &quot;&lt;type&gt;\t&lt;path&gt;&quot; : download one unit into $CHUNK (runs under xargs with the assumed credentials)
+fetch_unit() {
+  local t=&quot;${1%%$&apos;\t&apos;*}&quot; p=&quot;${1#*$&apos;\t&apos;}&quot; sub extra=()
+  sub=&quot;${p:+$p/}&quot;
+  if [[ -z &quot;$p&quot; &amp;&amp; &quot;$SECTION_KIND&quot; == &quot;general&quot; ]]; then
+    extra=(--exclude &quot;hpds/*&quot; --exclude &quot;completed/*&quot; --exclude &quot;removearic/*&quot; --exclude &quot;loading_staging/*&quot;
+           --exclude &quot;javabin/*&quot; --exclude &quot;octfixallconcepts.csv&quot;)
+  fi
+  # shellcheck disable=SC2086
+  case &quot;$t&quot; in
+    R) [[ -n &quot;$SEC_PREFIX$p&quot; ]] || { echo &quot;refusing to sync the whole bucket&quot;; return 1; }
+       aws s3 sync &quot;s3://$SRC_BUCKET/$SEC_PREFIX$sub&quot; &quot;$CHUNK/$sub&quot; &quot;${extra[@]}&quot; $TRANSFER_OPTS ;;
+    F) [[ -n &quot;$SEC_PREFIX$p&quot; ]] || { echo &quot;refusing to sync the whole bucket&quot;; return 1; }
+       aws s3 sync &quot;s3://$SRC_BUCKET/$SEC_PREFIX$sub&quot; &quot;$CHUNK/$sub&quot; --exclude &quot;*/*&quot; &quot;${extra[@]}&quot; $TRANSFER_OPTS ;;
+    S) aws s3 cp &quot;s3://$SRC_BUCKET/$SEC_PREFIX$p&quot; &quot;$CHUNK/$p&quot; $TRANSFER_OPTS ;;
+  esac
+}
+export -f fetch_unit
+export SRC_BUCKET CHUNK
+
+download_batch() {   # download_batch &lt;batch tsv&gt;
+  cut -f2,3 &quot;$1&quot; | tr &apos;\n&apos; &apos;\0&apos; | xargs -0 -n 1 -P &quot;$PARALLEL_UNITS&quot; bash -c &apos;fetch_unit &quot;$1&quot;&apos; _
+}
+
+# manifest_part &lt;listing&gt; &lt;sync prefix&gt; &gt; jsonl : files that arrived whose key and size match the listing
+manifest_part() {
+  (cd &quot;$CHUNK&quot; &amp;&amp; find . -type f -printf &apos;%P\t%s\n&apos;) &gt; &quot;$WORK/files.tsv&quot;
+  (cd &quot;$CHUNK&quot; &amp;&amp; find . -type f -printf &apos;%P\0&apos; | xargs -0 -r -P 8 -n 200 sha256sum) &gt; &quot;$WORK/sha.txt&quot;
+  awk -F &apos;\t&apos; -v pfx=&quot;$2&quot; -v now=&quot;$(now)&quot; -v run=&quot;$RUN_ID&quot; &apos;
+    function js(s) { gsub(/\\/, &quot;\\\\&quot;, s); gsub(/&quot;/, &quot;\\\&quot;&quot;, s); return &quot;\&quot;&quot; s &quot;\&quot;&quot; }
+    FILENAME == ARGV[1] { size[$1] = $2; etag[$1] = $3; lm[$1] = $4; next }
+    FILENAME == ARGV[2] { if (substr($0, 1, 1) != &quot;\\&quot;) sha[pfx substr($0, 67)] = substr($0, 1, 64); next }
+    {
+      key = pfx $1
+      if (!(key in size) || size[key] != $2 || !(key in sha)) next
+      e = etag[key]; gsub(/&quot;/, &quot;&quot;, e)
+      t = lm[key]; sub(/\.[0-9]+/, &quot;&quot;, t); sub(/\+00:00$/, &quot;Z&quot;, t)
+      printf &quot;{\&quot;deleted_at\&quot;: null, \&quot;dest_checksum_sha256\&quot;: null, \&quot;dest_etag\&quot;: null, \&quot;key\&quot;: %s, &quot;, js(key)
+      printf &quot;\&quot;run_id\&quot;: %s, \&quot;sha256\&quot;: %s, \&quot;size\&quot;: %s, \&quot;source_etag\&quot;: %s, &quot;, js(run), js(sha[key]), $2, js(e)
+      printf &quot;\&quot;source_last_modified\&quot;: %s, \&quot;staged_at\&quot;: %s}\n&quot;, js(t), js(now)
+    }&apos; &quot;$1&quot; &quot;$WORK/sha.txt&quot; &quot;$WORK/files.tsv&quot;
+}
+
+# import_section &lt;name&gt; &lt;kind general|dumps|root|plain&gt; &lt;sync prefix&gt; &lt;listing prefix&gt; &lt;listing delimiter&gt;
+import_section() {
+  local name=&quot;$1&quot; kind=&quot;$2&quot; prefix=&quot;$3&quot; list_prefix=&quot;$4&quot; delim=&quot;$5&quot;
+  local listing=&quot;$WORK/listing-${name}.tsv&quot; plan=&quot;$WORK/plan-${name}.tsv&quot; donefile=&quot;$WORK/done-${name}.txt&quot;
+  local singles=0 n bytes nb b bfile bbytes bobj bunits bid t0 rc entries files sec_fail=0
+  [[ &quot;$kind&quot; == &quot;dumps&quot; || &quot;$kind&quot; == &quot;root&quot; ]] &amp;&amp; singles=1
+
+  list_source &quot;$list_prefix&quot; &quot;$delim&quot; | filter_listing &quot;$kind&quot; &gt; &quot;$listing&quot;
+  n=$(wc -l &lt; &quot;$listing&quot; | tr -d &apos; &apos;)
+  bytes=$(awk -F &apos;\t&apos; &apos;{ s += $2 } END { printf &quot;%.0f&quot;, s }&apos; &quot;$listing&quot;)
+  awk -F &apos;\t&apos; -v s=&quot;$name&quot; &apos;$2 + 0 &gt; m { m = $2 + 0; k = $1 } END { if (m &gt; 0) print m &quot;\t&quot; k &quot;\t&quot; s }&apos; &quot;$listing&quot; &gt;&gt; &quot;$WORK/largest.tsv&quot;
+
+  : &gt; &quot;$donefile&quot;
+  if [[ &quot;$FORCE&quot; != &quot;true&quot; &amp;&amp; -d &quot;$DONE_DIR/$name&quot; ]]; then
+    find &quot;$DONE_DIR/$name&quot; -type f -name &apos;*.done&apos; -exec awk &apos;/^[RFS]\t/&apos; {} + &gt; &quot;$donefile&quot;
+  fi
+  plan_batches &quot;$listing&quot; &quot;$prefix&quot; &quot;$singles&quot; &quot;$donefile&quot; &gt; &quot;$plan&quot;
+  nb=$(awk -F &apos;\t&apos; &apos;END { print $1 + 0 }&apos; &quot;$plan&quot;)
+  if [[ ! -s &quot;$plan&quot; ]]; then
+    log &quot;SKIP     $name: $n objects, $(gb &quot;$bytes&quot;) GB (done)&quot;
+    printf &apos;%s\t%s\t%s\t0\tdone\n&apos; &quot;$name&quot; &quot;$n&quot; &quot;$(gb &quot;$bytes&quot;)&quot; &gt;&gt; &quot;$SUMMARY&quot;; return 0
+  fi
+  local maxb
+  maxb=$(awk -F &apos;\t&apos; &apos;{ s[$1] += $4 } END { for (b in s) if (s[b] &gt; m) m = s[b]; printf &quot;%.0f&quot;, m }&apos; &quot;$plan&quot;)
+  if [[ &quot;$DRY_RUN&quot; == &quot;true&quot; ]]; then
+    log &quot;SECTION  $name: $n objects, $(gb &quot;$bytes&quot;) GB -&gt; $nb batch(es), largest $(gb &quot;$maxb&quot;) GB&quot;
+    printf &apos;%s\t%s\t%s\t%s\t(dry run, largest batch %s GB)\n&apos; &quot;$name&quot; &quot;$n&quot; &quot;$(gb &quot;$bytes&quot;)&quot; &quot;$nb&quot; &quot;$(gb &quot;$maxb&quot;)&quot; &gt;&gt; &quot;$SUMMARY&quot;
+    return 0
+  fi
+
+  export SECTION_KIND=&quot;$kind&quot; SEC_PREFIX=&quot;$prefix&quot;
+  for (( b = 1; b &lt;= nb; b++ )); do
+    bfile=&quot;$WORK/batch.tsv&quot;
+    awk -F &apos;\t&apos; -v b=&quot;$b&quot; &apos;$1 == b&apos; &quot;$plan&quot; &gt; &quot;$bfile&quot;
+    [[ -s &quot;$bfile&quot; ]] || continue
+    bbytes=$(awk -F &apos;\t&apos; &apos;{ s += $4 } END { printf &quot;%.0f&quot;, s }&apos; &quot;$bfile&quot;)
+    bobj=$(awk -F &apos;\t&apos; &apos;{ s += $5 } END { print s + 0 }&apos; &quot;$bfile&quot;)
+    bunits=$(wc -l &lt; &quot;$bfile&quot; | tr -d &apos; &apos;)
+    bid=$(cut -f2,3 &quot;$bfile&quot; | sha1sum | cut -c1-12)
+    if (( $(free_bytes) &lt; bbytes + HEADROOM_BYTES )); then
+      log &quot;STOP     $name batch $b/$nb: needs $(gb &quot;$bbytes&quot;) GB + $(gb &quot;$HEADROOM_BYTES&quot;) GB headroom, only $(gb &quot;$(free_bytes)&quot;) GB free&quot;
+      sec_fail=1; break
+    fi
+    t0=$(date +%s); rc=0
+    rm -rf &quot;$CHUNK&quot;; mkdir -p &quot;$CHUNK&quot;
+    log &quot;BATCH    $name $b/$nb: $bunits units, $bobj objects, $(gb &quot;$bbytes&quot;) GB  download&quot;
+    run_assumed download_batch &quot;$bfile&quot; || rc=$?
+    (( rc == 0 )) || log &quot;WARN     $name $b/$nb: download exited $rc (objects that did not arrive are left to the nightly job)&quot;
+    log &quot;BATCH    $name $b/$nb: upload -&gt; ${DEST_ROOT}${prefix}&quot;
+    # shellcheck disable=SC2086
+    if ! aws s3 sync &quot;$CHUNK&quot; &quot;${DEST_ROOT}${prefix}&quot; $TRANSFER_OPTS; then
+      log &quot;FAIL     $name $b/$nb: upload failed; re-run to retry&quot;
+      sec_fail=1; rm -rf &quot;$CHUNK&quot;; continue
+    fi
+    manifest_part &quot;$listing&quot; &quot;$prefix&quot; &gt; &quot;$WORK/part.jsonl&quot;
+    entries=$(wc -l &lt; &quot;$WORK/part.jsonl&quot; | tr -d &apos; &apos;)
+    files=$(wc -l &lt; &quot;$WORK/files.tsv&quot; | tr -d &apos; &apos;)
+    gzip -c &quot;$WORK/part.jsonl&quot; | aws s3 cp - &quot;${IMPORT_STATE}parts/${name}/${bid}.jsonl.gz&quot; --only-show-errors
+    { printf &apos;{&quot;section&quot;: &quot;%s&quot;, &quot;batch&quot;: &quot;%s&quot;, &quot;units&quot;: %s, &quot;objects&quot;: %s, &quot;bytes&quot;: %s, &quot;downloaded&quot;: %s, &quot;manifest_entries&quot;: %s, &quot;download_exit&quot;: %s, &quot;seconds&quot;: %s, &quot;run_id&quot;: &quot;%s&quot;, &quot;finished_at&quot;: &quot;%s&quot;}\n&apos; \
+        &quot;$name&quot; &quot;$bid&quot; &quot;$bunits&quot; &quot;$bobj&quot; &quot;$bbytes&quot; &quot;$files&quot; &quot;$entries&quot; &quot;$rc&quot; &quot;$(( $(date +%s) - t0 ))&quot; &quot;$RUN_ID&quot; &quot;$(now)&quot;
+      cut -f2,3 &quot;$bfile&quot;; } | aws s3 cp - &quot;${IMPORT_STATE}done/${name}/${bid}.done&quot; --only-show-errors
+    rm -rf &quot;$CHUNK&quot; &quot;$WORK/part.jsonl&quot;
+    (( entries == bobj )) || log &quot;NOTE     $name $b/$nb: $(( bobj - entries )) of $bobj objects not in the manifest (the nightly job copies them)&quot;
+    log &quot;DONE     $name $b/$nb: $entries objects, $(gb &quot;$bbytes&quot;) GB in $(( ($(date +%s) - t0) / 60 )) min&quot;
+  done
+  printf &apos;%s\t%s\t%s\t%s\t%s\n&apos; &quot;$name&quot; &quot;$n&quot; &quot;$(gb &quot;$bytes&quot;)&quot; &quot;$nb&quot; &quot;$( (( sec_fail )) &amp;&amp; echo FAILED || echo ok)&quot; &gt;&gt; &quot;$SUMMARY&quot;
+  return $sec_fail
+}
+
+finalize() {
+  local parts=&quot;$WORK/parts&quot; etag count
+  if [[ &quot;$FORCE&quot; != &quot;true&quot; ]] &amp;&amp; aws s3 ls &quot;${STATE}manifest.jsonl.gz&quot; &gt;/dev/null 2&gt;&amp;1; then
+    log &quot;FINALIZE skipped: ${STATE}manifest.jsonl.gz already exists (finalized earlier, or the nightly job owns it).&quot;
+    log &quot;         FORCE=true rebuilds it from the parts.&quot;
+    return 0
+  fi
+  rm -rf &quot;$parts&quot;; mkdir -p &quot;$parts&quot;
+  aws s3 sync &quot;${IMPORT_STATE}parts/&quot; &quot;$parts&quot; --only-show-errors
+  find &quot;$parts&quot; -type f -name &apos;*.jsonl.gz&apos; -exec cat {} + &gt; &quot;$WORK/manifest.jsonl.gz&quot;   # gzip members concatenate
+  count=$(gzip -dc &quot;$WORK/manifest.jsonl.gz&quot; | wc -l | tr -d &apos; &apos;)
+  aws s3 cp &quot;$WORK/manifest.jsonl.gz&quot; &quot;${STATE}manifest.jsonl.gz&quot; --only-show-errors
+  etag=$(aws s3api head-object --bucket &quot;$DEST_BUCKET&quot; --key &quot;${DEST_PREFIX}_staging/manifest.jsonl.gz&quot; \
+           --query ETag --output text | tr -d &apos;&quot;&apos;)
+  printf &apos;{&quot;counts&quot;: {&quot;imported&quot;: %s}, &quot;finished_at&quot;: &quot;%s&quot;, &quot;manifest_etag&quot;: &quot;%s&quot;, &quot;run_id&quot;: &quot;%s&quot;, &quot;started_at&quot;: &quot;%s&quot;}\n&apos; \
+    &quot;$count&quot; &quot;$(now)&quot; &quot;$etag&quot; &quot;$RUN_ID&quot; &quot;$STARTED_AT&quot; \
+    | aws s3 cp - &quot;${STATE}latest.json&quot; --content-type application/json --only-show-errors
+  rm -rf &quot;$parts&quot; &quot;$WORK/manifest.jsonl.gz&quot;
+  log &quot;FINALIZE ${STATE}manifest.jsonl.gz: $count entries; latest.json written&quot;
+}
+
+# ---------------------------------------------------------------------------
+echo &quot;Jenkins identity (uploads):&quot;;       aws sts get-caller-identity || true
+echo &quot;Assumed identity (downloads):&quot;;     run_assumed aws sts get-caller-identity || true
+FREE=$(free_bytes)
+if (( BATCH_BYTES + HEADROOM_BYTES &gt; FREE )); then
+  BATCH_BYTES=$(( FREE - HEADROOM_BYTES ))
+  (( BATCH_BYTES &gt; 0 )) || { log &quot;ERROR: only $(gb &quot;$FREE&quot;) GB free, less than HEADROOM_GB&quot;; exit 1; }
+  log &quot;BATCH lowered to $(gb &quot;$BATCH_BYTES&quot;) GB so $(gb &quot;$HEADROOM_BYTES&quot;) GB stays free&quot;
+fi
+log &quot;run $RUN_ID: s3://${SRC_BUCKET}/ -&gt; ${DEST_ROOT}; workspace $WORK ($(gb &quot;$FREE&quot;) GB free)&quot;
+log &quot;batches up to $(gb &quot;$BATCH_BYTES&quot;) GB, keeping $(gb &quot;$HEADROOM_BYTES&quot;) GB free; dry run $DRY_RUN; force $FORCE&quot;
+printf &apos;section\tobjects\tGB\tbatches\tresult\n&apos; &gt; &quot;$SUMMARY&quot;
+: &gt; &quot;$WORK/largest.tsv&quot;
+if [[ &quot;$FORCE&quot; != &quot;true&quot; ]]; then
+  aws s3 sync &quot;${IMPORT_STATE}done/&quot; &quot;$DONE_DIR&quot; --only-show-errors || true
+  log &quot;$(find &quot;$DONE_DIR&quot; -type f -name &apos;*.done&apos; | wc -l | tr -d &apos; &apos;) batches already done (skipped)&quot;
+fi
+
+wanted() {
+  [[ -z &quot;$ONLY_PREFIXES&quot; ]] &amp;&amp; return 0
+  local p; for p in ${ONLY_PREFIXES//,/ }; do [[ &quot;${p%/}/&quot; == &quot;$1&quot; ]] &amp;&amp; return 0; done
+  return 1
+}
+
+FAILED=0
+mapfile -t PREFIXES &lt; &lt;(run_assumed aws s3api list-objects-v2 --bucket &quot;$SRC_BUCKET&quot; --delimiter / \
+                          --query &apos;CommonPrefixes[].Prefix&apos; --output text | tr &apos;\t&apos; &apos;\n&apos; | grep -v &apos;^None$&apos; || true)
+log &quot;${#PREFIXES[@]} top-level prefixes&quot;
+
+# general/ first: the dictionary ETL&apos;s inputs; then the dictionary DB dumps (inside the excluded general/hpds/)
+if wanted &quot;general/&quot;; then
+  import_section general general &quot;general/&quot; &quot;general/&quot; &quot;&quot; || FAILED=1
+  import_section dumps dumps &quot;general/hpds/javabin/&quot; &quot;general/hpds/javabin/dictionary_db_&quot; &quot;&quot; || FAILED=1
+fi
+for p in &quot;${PREFIXES[@]}&quot;; do
+  [[ &quot;$p&quot; == &quot;general/&quot; ]] &amp;&amp; continue
+  wanted &quot;$p&quot; || continue
+  if [[ &quot;$p&quot; == &quot;/&quot; ]]; then
+    log &quot;SKIP     &apos;/&apos; prefix: keys starting with &apos;/&apos; cannot go through a local directory; the nightly job copies them&quot;
+    printf &apos;/\t\t\t\tskipped (nightly job)\n&apos; &gt;&gt; &quot;$SUMMARY&quot;; continue
+  fi
+  import_section &quot;${p%/}&quot; plain &quot;$p&quot; &quot;$p&quot; &quot;&quot; || FAILED=1
+done
+if [[ -z &quot;$ONLY_PREFIXES&quot; ]]; then
+  import_section _root root &quot;&quot; &quot;&quot; &quot;/&quot; || FAILED=1
+fi
+
+echo; log &quot;Summary:&quot;; column -t -s $&apos;\t&apos; &quot;$SUMMARY&quot; 2&gt;/dev/null || cat &quot;$SUMMARY&quot;; echo
+if [[ -s &quot;$WORK/largest.tsv&quot; ]]; then
+  sort -t $&apos;\t&apos; -k1,1nr &quot;$WORK/largest.tsv&quot; | head -1 \
+    | awk -F &apos;\t&apos; &apos;{ printf &quot;Largest object: %s (%.1f GB, section %s)\n&quot;, $2, $1 / 1073741824, $3 }&apos;
+fi
+if [[ &quot;$DRY_RUN&quot; == &quot;true&quot; ]]; then
+  awk -F &apos;\t&apos; &apos;NR &gt; 1 { n += $2; g += $3; b += $4 } END { printf &quot;TOTAL %d objects, %.1f GB, %d batches\n&quot;, n, g, b }&apos; &quot;$SUMMARY&quot;
+  exit 0
+fi
+if (( FAILED )); then
+  log &quot;Some batches failed or were stopped (above). Re-run: finished batches are skipped. No manifest written yet.&quot;
+  exit 1
+fi
+if [[ -z &quot;$ONLY_PREFIXES&quot; || &quot;$FINALIZE&quot; == &quot;true&quot; ]]; then
+  finalize
+else
+  log &quot;ONLY_PREFIXES run: manifest not combined yet (a full run, or FINALIZE=true, does it)&quot;
+fi
+</command>
+      <configuredLocalRules/>
+    </hudson.tasks.Shell>
+  </builders>
+  <publishers/>
+  <buildWrappers/>
+</project>

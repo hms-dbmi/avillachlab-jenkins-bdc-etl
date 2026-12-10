@@ -1,0 +1,139 @@
+<?xml version="1.1" encoding="UTF-8"?><flow-definition plugin="workflow-job@1559.va_a_533730b_ea_d">
+  <actions>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@2.2277.v00573e73ddf1"/>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@2.2277.v00573e73ddf1">
+      <jobProperties/>
+      <triggers/>
+      <parameters>
+        <string>DATA_PARTITION_S3_PREFIX</string>
+        <string>TEMP_S3_LOCATION</string>
+      </parameters>
+      <options/>
+    </org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction>
+  </actions>
+  <description>Instructions for new batch:&#13;
+In order to run this against a new batch first run the ETL - Merge Genomic Dataset job with two studies to prime the new batch.&#13;
+&#13;
+Once the new batch is created this pipeline can be run using a list of s3 locations in order to bulk load.  Currently only handling provisioning a single batch.</description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <com.sonyericsson.rebuild.RebuildSettings plugin="rebuild@338.va_0a_b_50e29397">
+      <autoRebuild>false</autoRebuild>
+      <rebuildDisabled>false</rebuildDisabled>
+    </com.sonyericsson.rebuild.RebuildSettings>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>DATA_PARTITION_S3_PREFIX</name>
+          <description>S3 prefix for the output partition</description>
+          <defaultValue>s3://avillach-73-bdcatalyst-etl/general/hpds/genomics_javabins/9b/v4.1/releases/current/</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>TEMP_S3_LOCATION</name>
+          <description>Temporary S3 location</description>
+          <defaultValue>s3://avillach-73-bdcatalyst-etl/general/hpds/genomics_javabins/9b/v4.1/temp5/</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps@4238.va_6fb_65c1f699">
+    <script>pipeline {
+    agent any
+
+    parameters {
+        string(name: 'DATA_PARTITION_S3_PREFIX', defaultValue: 's3://avillach-73-bdcatalyst-etl/general/hpds/genomics_javabins/9b/v4.1/releases/current/', description: 'S3 prefix for the output partition')
+        string(name: 'TEMP_S3_LOCATION', defaultValue: 's3://avillach-73-bdcatalyst-etl/general/hpds/genomics_javabins/9b/v4.1/temp5/', description: 'Temporary S3 location')
+    }
+
+    stages {
+        
+        stage('Process Partitions') {
+            steps {
+                script {
+
+                    def artifactPath = "${JENKINS_HOME}/workspace/Genomic Data Merge - Batch File Generator ( JSON )/partition_config.json"
+                    // Check if the file exists
+                    if (!fileExists(artifactPath)) {
+                        error "Artifact ${artifactName} not found."
+                    }
+                    // Read the JSON configuration
+                    def partitions = sh(script: "jq -c '.partitions[]' '$artifactPath'", returnStdout: true).trim().split('\n')
+
+                    if (partitions.length == 0) {
+                        error "No partitions found in the configuration."
+                    }
+
+                    partitions.each { partitionJson -&gt;
+                        def partitionName = sh(script: "echo '${partitionJson}' | jq -r '.partition_name'", returnStdout: true).trim()
+                        def s3Locations = sh(script: "echo '${partitionJson}' | jq -r '.s3_locations[]'", returnStdout: true).trim().split('\n')
+
+                        println "Processing partition: ${partitionName}"
+                        println "Number of S3 locations found: ${s3Locations.size()}"
+
+                        if (s3Locations.size() &gt;= 2) {
+                            def dataset1S3Location = s3Locations[0]
+                            def dataset2S3Location = s3Locations[1]
+                            def outputS3Location = "${params.DATA_PARTITION_S3_PREFIX}${partitionName}/"
+
+                            println "Triggering job with the following parameters:"
+                            println "dataset1_s3_location: ${dataset1S3Location}"
+                            println "dataset2_s3_location: ${dataset2S3Location}"
+                            println "output_s3_location: ${outputS3Location}"
+                            println "temp_s3_location: ${params.TEMP_S3_LOCATION}"
+
+                            build job: 'ETL - Merge Genomic Dataset v4', parameters: [
+                                string(name: 'dataset1_s3_location', value: dataset1S3Location),
+                                string(name: 'dataset2_s3_location', value: dataset2S3Location),
+                                string(name: 'output_s3_location', value: outputS3Location),
+                                string(name: 'temp_s3_location', value: params.TEMP_S3_LOCATION)
+                            ]
+                            
+                            // Process remaining S3 locations
+                            s3Locations.each { currentS3Location -&gt;
+                                if (currentS3Location != dataset1S3Location &amp;&amp; currentS3Location != dataset2S3Location) {
+                                    println "Processing remaining S3 location: ${currentS3Location}"
+
+                                    build job: 'ETL - Merge Genomic Dataset v4', parameters: [
+                                        string(name: 'dataset1_s3_location', value: outputS3Location),
+                                        string(name: 'dataset2_s3_location', value: currentS3Location),
+                                        string(name: 'output_s3_location', value: outputS3Location),
+                                        string(name: 'temp_s3_location', value: params.TEMP_S3_LOCATION)
+                                    ]
+                                }
+                            }
+                        } else if (s3Locations.size() == 1) {
+                            def dataset1S3Location = s3Locations[0]
+                            def outputS3Location = "${params.DATA_PARTITION_S3_PREFIX}${partitionName}/"
+
+                            println "Only one S3 location found for partition ${partitionName}. Copying data..."
+                            sh """
+                                aws sts assume-role --duration-seconds 3000 --role-arn arn:aws:iam::736265540791:role/dbgap-etl --role-session-name s3-test &gt; assume-role-output.txt
+                            
+                                export AWS_ACCESS_KEY_ID=\$(grep 'AccessKeyId' assume-role-output.txt | cut -d ':' -f 2 | sed 's/[ ,\"]//g')
+                                export AWS_SECRET_ACCESS_KEY=\$(grep 'SecretAccessKey' assume-role-output.txt | cut -d ':' -f 2 | sed 's/[ ,\"]//g')
+                                export AWS_SESSION_TOKEN=\$(grep 'SessionToken' assume-role-output.txt | cut -d ':' -f 2 | sed 's/[ ,\"]//g')
+                                
+                                aws s3 cp ${dataset1S3Location} ${outputS3Location} --recursive
+                            """
+                        } else {
+                            println "Partition ${partitionName} has no S3 locations, skipping..."
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            echo "Pipeline execution completed."
+        }
+    }
+}</script>
+    <sandbox>true</sandbox>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

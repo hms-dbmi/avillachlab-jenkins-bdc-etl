@@ -1,0 +1,120 @@
+<?xml version="1.1" encoding="UTF-8"?><project>
+  <actions/>
+  <description/>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>ROLE_ARN</name>
+          <defaultValue>$arn_role_app</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>output_s3_bucket</name>
+          <defaultValue>avillach-biodatacatalyst-deployments-3drb48r</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>study_id</name>
+          <defaultValue>phs0000</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>consent_group_tag</name>
+          <description>blank if none</description>
+          <defaultValue>.c1</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>study_name</name>
+          <defaultValue>SAMPLE</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>infrastructure_git_hash</name>
+          <defaultValue>e45319bd46737756f49c71344b624bf03a30d756</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <scm class="hudson.plugins.git.GitSCM" plugin="git@4.12.1">
+    <configVersion>2</configVersion>
+    <userRemoteConfigs>
+      <hudson.plugins.git.UserRemoteConfig>
+        <url>https://github.com/hms-dbmi/avillachlab-secure-infrastructure</url>
+      </hudson.plugins.git.UserRemoteConfig>
+    </userRemoteConfigs>
+    <branches>
+      <hudson.plugins.git.BranchSpec>
+        <name>${infrastructure_git_hash}</name>
+      </hudson.plugins.git.BranchSpec>
+    </branches>
+    <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations>
+    <submoduleCfg class="empty-list"/>
+    <extensions/>
+  </scm>
+  <canRoam>true</canRoam>
+  <disabled>false</disabled>
+  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>
+  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
+  <triggers/>
+  <concurrentBuild>true</concurrentBuild>
+  <builders>
+    <hudson.tasks.Shell>
+      <command>#!/bin/bash
+cd genomic-etl-infrastructure
+
+aws sts assume-role --role-arn $arn_role_cnc --role-session-name "update-genomic-json" &gt; assume-role-output-$study_id-$consent_group_tag-$chrom_number.txt
+
+export AWS_ACCESS_KEY_ID=`grep AccessKeyId assume-role-output-$study_id-$consent_group_tag-$chrom_number.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+export AWS_SECRET_ACCESS_KEY=`grep SecretAccessKey assume-role-output-$study_id-$consent_group_tag-$chrom_number.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+export AWS_SESSION_TOKEN=`grep SessionToken assume-role-output-$study_id-$consent_group_tag-$chrom_number.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+export totalFileSizeWithIndex=0
+export totalFileSizeWithoutIndex=0
+export chromJsons=()
+for chromosomeNumber in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 X
+do
+export annotatedFileName="s3://${output_s3_bucket}/genomic-etl/hpds_vcfs/${study_id}${consent_group_tag}.chr${chromosomeNumber}.annotated.hpds.vcf.gz";
+export annotatedFileSize=`aws s3 ls ${annotatedFileName} --summarize | grep 'Total Size' | cut -d ':' -f 2`
+echo "Annotated file size is ${annotatedFileSize}"
+export totalFileSize=$((totalFileSize+annotatedFileSize))
+echo "Total size for annotated files is now ${totalFileSize}"
+
+export chromJsons+=("{\"chromosomeNumber\": \"${chromosomeNumber}\", \"annotatedFileLocation\": \"${annotatedFileName}\", \"annotatedFileSize\": ${annotatedFileSize}}")
+done
+
+for i in {0..21}
+do
+export chromJsonString="${chromJsonString}${chromJsons[i]}, "
+done
+
+echo "array complete"
+
+export chromJsonString="$chromJsonString${chromJsons[22]}"
+
+echo "update complete"
+
+export studyJson="{\"group\": null,\
+    \"studyId\": \"${study_id}${consent_group_tag}\",\
+    \"studyName\": \"${study_name}\",\
+    \"fileCount\": \"${#chromJsons[@]}\",\
+    \"totalSize\": \"${totalFileSize}\",\
+    \"annotatedFiles\":[\
+      ${chromJsonString}\
+       
+    ]\
+}"
+echo ${studyJson} &gt; ${study_id}${consent_group_tag}.json
+
+cat ${study_id}${consent_group_tag}.json | jq 
+
+
+aws s3 cp ${study_id}${consent_group_tag}.json s3://${output_s3_bucket}/genomic-etl/study_jsons_hpds/</command>
+      <configuredLocalRules/>
+    </hudson.tasks.Shell>
+  </builders>
+  <publishers/>
+  <buildWrappers/>
+</project>

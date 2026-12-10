@@ -1,0 +1,105 @@
+<?xml version="1.1" encoding="UTF-8"?><flow-definition plugin="workflow-job@1145.v7f2433caa07f">
+  <actions>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@1.9.3"/>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@1.9.3">
+      <jobProperties/>
+      <triggers/>
+      <parameters/>
+      <options/>
+    </org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction>
+  </actions>
+  <description/>
+  <keepDependencies>false</keepDependencies>
+  <properties/>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps@2656.vf7a_e7b_75a_457">
+    <script>import groovy.json.JsonSlurper;
+
+def retrieveBuildSpecId;
+def pipelineBuildId;
+def build_hashes = {};
+pipeline {
+    agent any 
+    stages {
+        stage('Retrieve Build Spec') { 
+            steps {
+                script {
+                    def result = build job: 'Retrieve Build Spec'
+                    retrieveBuildSpecId = result.number
+                }
+                script {
+                    copyArtifacts filter: '*', projectName: 'Retrieve Build Spec', selector: specific(""+retrieveBuildSpecId)
+                    sh 'cat build-spec.json'
+                    sh 'cat pipeline_git_commit.txt'
+                    sh 'pwd'
+                    def buildSpec = new JsonSlurper().parse(new File('/var/jenkins_home/workspace/PIC-SURE Pipeline/build-spec.json'))
+                    pipelineBuildId = new File('/var/jenkins_home/workspace/PIC-SURE Pipeline/pipeline_git_commit.txt').text.trim()
+                    for(def build : buildSpec.application){
+                        build_hashes[build.project_job_git_key] = build.git_hash
+                    }
+                }
+            }
+        }
+        stage('PIC-SURE API, PIC-SURE-HPDS UI') { 
+            steps {
+                parallel (
+                    picsureapi:{
+                        script {
+                            def result = build job: 'PIC-SURE-API Build', parameters: [[$class: 'StringParameterValue', name: 'pipeline_build_id', value: pipelineBuildId],[$class: 'StringParameterValue', name: 'git_hash', value: build_hashes['PSA']]]
+                        }
+                    },
+                    picsurehpdsui:{
+                        script{
+                            def result = build job: 'PIC-SURE-HPDS-UI Docker Build', parameters: [[$class: 'StringParameterValue', name: 'pipeline_build_id', value: pipelineBuildId],[$class: 'StringParameterValue', name: 'git_hash', value: build_hashes['PSHU']]]
+                        }
+                    }
+                )
+            }
+        }
+        stage('PSAMA and PIC-SURE HPDS'){
+            steps {
+                parallel (
+                    picsurehpds:{
+                        script {
+                            def result = build job: 'PIC-SURE-HPDS Build', parameters: [[$class: 'StringParameterValue', name: 'pipeline_build_id', value: pipelineBuildId],[$class: 'StringParameterValue', name: 'git_hash', value: build_hashes['PSH']]]
+                        }
+                    },
+                    picsureauth:{
+                        script{
+                            def result = build job: 'PIC-SURE Auth Micro-App Build', parameters: [[$class: 'StringParameterValue', name: 'pipeline_build_id', value: pipelineBuildId],[$class: 'StringParameterValue', name: 'git_hash', value: build_hashes['PSAMA']]]
+                        }
+                    }
+               )
+            }
+        }
+        stage('PIC-SURE Dictionary image builds and data import'){
+            steps {
+                script {
+                    build job: 'PIC-SURE-HPDS-DICTIONARY Build', parameters: [[$class: 'StringParameterValue', name: 'pipeline_build_id', value: pipelineBuildId],[$class: 'StringParameterValue', name: 'git_hash', value: build_hashes['PSS']]]
+                    build job: 'IMPORT_HPDS_DICTIONARY_DATA', parameters: [[$class: 'StringParameterValue', name: 'destination_bucket_hash', value: pipelineBuildId],[$class: 'StringParameterValue', name: 'pipeline_build_id', value: pipelineBuildId]]
+                    build job: 'PIC-SURE-HPDS-DICTIONARY-RESOURCE Build', parameters: [[$class: 'StringParameterValue', name: 'destination_bucket_hash', value: pipelineBuildId],[$class: 'StringParameterValue', name: 'pipeline_build_id', value: pipelineBuildId],[$class: 'StringParameterValue', name: 'git_hash', value: build_hashes['PSS']]]
+                }
+            }
+        }
+        stage('Wildfly Build and UI Customization'){
+            steps {
+                parallel (
+                    wildfly:{
+                        script {
+                            def result = build job: 'PIC-SURE Wildfly Image Build', parameters: [[$class: 'StringParameterValue', name: 'pipeline_build_id', value: pipelineBuildId]]
+                        }
+                    },
+                    biodatacatalystui:{
+                        script {
+                            def result = build job: 'biodatacatalyst-ui', parameters: [[$class: 'StringParameterValue', name: 'pipeline_build_id', value: pipelineBuildId],[$class: 'StringParameterValue', name: 'git_hash', value: build_hashes['BDCU']]]
+                        }
+                    }
+               )
+            }
+        }
+    }
+}</script>
+    <sandbox>true</sandbox>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

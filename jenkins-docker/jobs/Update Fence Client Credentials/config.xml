@@ -1,0 +1,71 @@
+<?xml version="1.1" encoding="UTF-8"?><project>
+  <actions/>
+  <description/>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>new_client_secret</name>
+          <description/>
+          <defaultValue/>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>new_client_id</name>
+          <description/>
+          <defaultValue/>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <scm class="hudson.scm.NullSCM"/>
+  <canRoam>true</canRoam>
+  <disabled>false</disabled>
+  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>
+  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
+  <triggers/>
+  <concurrentBuild>false</concurrentBuild>
+  <builders>
+    <hudson.tasks.Shell>
+      <command>
+aws sts assume-role --duration-seconds 900 --role-arn $arn_role_cnc --role-session-name "teardown-rebuild" &gt; assume-role-output.txt
+
+export AWS_ACCESS_KEY_ID=`grep AccessKeyId assume-role-output.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+export AWS_SECRET_ACCESS_KEY=`grep SecretAccessKey assume-role-output.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+export AWS_SESSION_TOKEN=`grep SessionToken assume-role-output.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+
+aws s3 cp s3://$stack_s3_bucket/deployment_state_metadata/a/stack_variables.tf .
+
+export old_client_secret=`cat stack_variables.tf | grep -A3 fence_client_secret | head -n 3 | tail -1 | cut -d ' ' -f 5 | sed 's/"//g'`
+export old_client_id=`cat stack_variables.tf | grep -A3 fence_client_id | head -n 3 | tail -1 | cut -d ' ' -f 5 | sed 's/"//g'`
+
+sed -i "s/$old_client_secret/$new_client_secret/g" stack_variables.tf
+sed -i "s/$old_client_id/$new_client_id/g" stack_variables.tf
+
+aws s3 cp stack_variables.tf s3://$stack_s3_bucket/deployment_state_metadata/a/stack_variables.tf 
+
+rm stack_variables.tf
+
+aws s3 cp s3://$stack_s3_bucket/deployment_state_metadata/b/stack_variables.tf .
+
+export old_client_secret=`cat stack_variables.tf | grep -A3 fence_client_secret | head -n 3 | tail -1 | cut -d ' ' -f 5 | sed 's/"//g'`
+export old_client_id=`cat stack_variables.tf | grep -A3 fence_client_id | head -n 3 | tail -1 | cut -d ' ' -f 5 | sed 's/"//g'`
+
+sed -i "s/$old_client_secret/$new_client_secret/g" stack_variables.tf
+sed -i "s/$old_client_id/$new_client_id/g" stack_variables.tf
+
+aws s3 cp stack_variables.tf s3://$stack_s3_bucket/deployment_state_metadata/b/stack_variables.tf 
+
+rm stack_variables.tf
+
+unset AWS_ACCESS_KEY_ID
+unset AWS_SECRET_ACCESS_KEY
+unset AWS_SESSION_TOKEN
+</command>
+    </hudson.tasks.Shell>
+  </builders>
+  <publishers/>
+  <buildWrappers/>
+</project>

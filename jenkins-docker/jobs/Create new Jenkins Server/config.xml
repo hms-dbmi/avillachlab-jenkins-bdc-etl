@@ -1,53 +1,61 @@
-<?xml version='1.1' encoding='UTF-8'?>
-<project>
+<?xml version="1.1" encoding="UTF-8"?><project>
   <actions/>
-  <description></description>
+  <description/>
   <keepDependencies>false</keepDependencies>
   <properties>
     <hudson.model.ParametersDefinitionProperty>
       <parameterDefinitions>
         <hudson.model.StringParameterDefinition>
           <name>stack_s3_bucket</name>
+          <description/>
           <defaultValue>avillach-biodatacatalyst-deployments-3drb48r</defaultValue>
           <trim>false</trim>
         </hudson.model.StringParameterDefinition>
         <hudson.model.StringParameterDefinition>
           <name>stack_id</name>
+          <description/>
           <defaultValue>3drb48r</defaultValue>
           <trim>false</trim>
         </hudson.model.StringParameterDefinition>
         <hudson.model.StringParameterDefinition>
           <name>stack_jenkins_dockerfile</name>
+          <description/>
           <defaultValue>Dockerfile_nonFisma</defaultValue>
           <trim>false</trim>
         </hudson.model.StringParameterDefinition>
         <hudson.model.StringParameterDefinition>
           <name>subnet_id</name>
+          <description/>
           <defaultValue>subnet-00a35d901a151ab01</defaultValue>
           <trim>false</trim>
         </hudson.model.StringParameterDefinition>
         <hudson.model.StringParameterDefinition>
           <name>instance_profile_name</name>
+          <description/>
           <defaultValue>jenkins-s3-profile</defaultValue>
           <trim>false</trim>
         </hudson.model.StringParameterDefinition>
         <hudson.model.StringParameterDefinition>
           <name>access_cidr</name>
+          <description/>
           <defaultValue>134.174.0.0/16</defaultValue>
           <trim>false</trim>
         </hudson.model.StringParameterDefinition>
         <hudson.model.StringParameterDefinition>
           <name>vpc_id</name>
+          <description/>
           <defaultValue>vpc-06d289a45c9021bdc</defaultValue>
           <trim>false</trim>
         </hudson.model.StringParameterDefinition>
         <hudson.model.StringParameterDefinition>
           <name>provisioning_cidr</name>
+          <description/>
           <defaultValue>0.0.0.0/0</defaultValue>
           <trim>false</trim>
         </hudson.model.StringParameterDefinition>
         <hudson.model.StringParameterDefinition>
           <name>cis_centos_linux_ami_id</name>
+          <description/>
           <defaultValue>ami-0f644567956fefe71</defaultValue>
           <trim>false</trim>
         </hudson.model.StringParameterDefinition>
@@ -60,29 +68,26 @@
         <hudson.model.StringParameterDefinition>
           <name>okta_app_id</name>
           <description>The identifier to use for OKTA access</description>
+          <defaultValue/>
           <trim>true</trim>
-        </hudson.model.StringParameterDefinition>
-        <hudson.model.StringParameterDefinition>
-          <name>git_hash</name>
-          <trim>false</trim>
         </hudson.model.StringParameterDefinition>
       </parameterDefinitions>
     </hudson.model.ParametersDefinitionProperty>
   </properties>
-  <scm class="hudson.plugins.git.GitSCM" plugin="git@5.3.0">
+  <scm class="hudson.plugins.git.GitSCM" plugin="git@4.1.1">
     <configVersion>2</configVersion>
     <userRemoteConfigs>
       <hudson.plugins.git.UserRemoteConfig>
-        <url>https://github.com/hms-dbmi/avillachlab-jenkins-bdc-etl.git</url>
+        <url>https://github.com/hms-dbmi/avillachlab-jenkins.git</url>
       </hudson.plugins.git.UserRemoteConfig>
     </userRemoteConfigs>
     <branches>
       <hudson.plugins.git.BranchSpec>
-        <name>${git_hash}</name>
+        <name>*/master</name>
       </hudson.plugins.git.BranchSpec>
     </branches>
     <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations>
-    <submoduleCfg class="empty-list"/>
+    <submoduleCfg class="list"/>
     <extensions/>
   </scm>
   <canRoam>true</canRoam>
@@ -97,30 +102,29 @@
 env &gt; env.txt
 terraform init
 terraform apply -auto-approve \
--var &quot;git-commit=`echo ${GIT_COMMIT} |cut -c1-7`&quot; \
--var &quot;stack-s3-bucket=${stack_s3_bucket}&quot; \
--var &quot;stack-jenkins-dockerfile=${stack_jenkins_dockerfile}&quot; \
--var &quot;stack-id=${stack_id}&quot; \
--var &quot;subnet-id=${subnet_id}&quot; \
--var &quot;vpc-id=${vpc_id}&quot; \
--var &quot;instance-profile-name=${instance_profile_name}&quot; \
--var &quot;access-cidr=${access_cidr}&quot; \
--var &quot;provisioning-cidr=${provisioning_cidr}&quot; \
--var &quot;config-xml-filename=${config_xml_filename}&quot; \
--var &quot;avillachlab-release-control-repo=${avillachlab_release_control_repo}&quot; \
--var &quot;git-branch-avillachlab-jenkins-dev-release-control=${git_branch_avillachlab_jenkins_dev_release_control}&quot; \
--var &quot;okta-app-id=${okta_app_id}&quot; \
--var &quot;cis-centos-linux-ami-id=${cis_centos_linux_ami_id}&quot;
+-var "git-commit=`echo ${GIT_COMMIT} |cut -c1-7`" \
+-var "stack-s3-bucket=${stack_s3_bucket}" \
+-var "stack-jenkins-dockerfile=${stack_jenkins_dockerfile}" \
+-var "stack-id=${stack_id}" \
+-var "subnet-id=${subnet_id}" \
+-var "vpc-id=${vpc_id}" \
+-var "instance-profile-name=${instance_profile_name}" \
+-var "access-cidr=${access_cidr}" \
+-var "provisioning-cidr=${provisioning_cidr}" \
+-var "config-xml-filename=${config_xml_filename}" \
+-var "avillachlab-release-control-repo=${avillachlab_release_control_repo}" \
+-var "git-branch-avillachlab-jenkins-dev-release-control=${git_branch_avillachlab_jenkins_dev_release_control}" \
+-var "okta-app-id=${okta_app_id}" \
+-var "cis-centos-linux-ami-id=${cis_centos_linux_ami_id}"
 
 aws s3 --sse=AES256 cp terraform.tfstate s3://${stack_s3_bucket}/jenkins_state_${GIT_COMMIT}/terraform.tfstate 
 aws s3 --sse=AES256 cp env.txt s3://${stack_s3_bucket}/jenkins_state_${GIT_COMMIT}/last_env.txt
 
-INSTANCE_ID=`terraform state show aws_instance.dev-jenkins | grep &quot;\&quot;i-[a-f0-9]&quot; | cut -f 2 -d &quot;=&quot; | sed &apos;s/&quot;//g&apos;`
+INSTANCE_ID=`terraform state show aws_instance.dev-jenkins | grep "\"i-[a-f0-9]" | cut -f 2 -d "=" | sed 's/"//g'`
 
-while [ -z $(/usr/local/bin/aws --region=us-east-1 ec2 describe-tags --filters &quot;Name=resource-id,Values=${INSTANCE_ID}&quot; | grep InitComplete) ];do echo &quot;still initializing&quot;;sleep 10;done
+while [ -z $(/usr/local/bin/aws --region=us-east-1 ec2 describe-tags --filters "Name=resource-id,Values=${INSTANCE_ID}" | grep InitComplete) ];do echo "still initializing";sleep 10;done
 
-echo &quot;http://`terraform state show aws_instance.dev-jenkins | grep private_ip | cut -f 2 -d &quot;=&quot; | sed &apos;s/\&quot;//g&apos; | sed &apos;s/ //g&apos;`&quot;</command>
-      <configuredLocalRules/>
+echo "http://`terraform state show aws_instance.dev-jenkins | grep private_ip | cut -f 2 -d "=" | sed 's/\"//g' | sed 's/ //g'`"</command>
     </hudson.tasks.Shell>
   </builders>
   <publishers/>

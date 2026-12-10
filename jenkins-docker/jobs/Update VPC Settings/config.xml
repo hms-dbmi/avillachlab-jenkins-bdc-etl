@@ -1,0 +1,177 @@
+<?xml version="1.1" encoding="UTF-8"?><project>
+  <actions/>
+  <description/>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>R53_Zone_ID</name>
+          <description/>
+          <defaultValue>Z08886171CDE1KG17OIX6</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>vpc_a</name>
+          <description/>
+          <defaultValue>vpc-0b12dc11052fb6432</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>vpc_b</name>
+          <description/>
+          <defaultValue>vpc-08c11c27cd91e62fd</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>db-subnet-group-name-a</name>
+          <description/>
+          <defaultValue>main-a</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>db-subnet-group-name-b</name>
+          <description/>
+          <defaultValue>main-b</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <scm class="hudson.scm.NullSCM"/>
+  <canRoam>true</canRoam>
+  <disabled>false</disabled>
+  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>
+  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
+  <triggers/>
+  <concurrentBuild>false</concurrentBuild>
+  <builders>
+    <hudson.tasks.Shell>
+      <command>echo $JENKINS_HOME
+
+# Describe subnets in specified VPCs in the prod account
+
+aws sts assume-role --duration-seconds 900 --role-arn $arn_role_app --role-session-name "teardown-rebuild" &gt; assume-role-output.txt
+
+export AWS_ACCESS_KEY_ID=`grep AccessKeyId assume-role-output.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+export AWS_SECRET_ACCESS_KEY=`grep SecretAccessKey assume-role-output.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+export AWS_SESSION_TOKEN=`grep SessionToken assume-role-output.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+
+aws ec2 --region us-east-1 describe-subnets
+
+aws ec2 --region us-east-1 describe-subnets --filters "Name=vpc-id,Values=$vpc_a" &gt; subnets_a.json
+cat subnets_a.json
+aws ec2 --region us-east-1 describe-subnets --filters "Name=vpc-id,Values=$vpc_b" &gt; subnets_b.json
+cat subnets_b.json
+
+unset AWS_ACCESS_KEY_ID
+unset AWS_SECRET_ACCESS_KEY
+unset AWS_SESSION_TOKEN
+</command>
+    </hudson.tasks.Shell>
+    <hudson.plugins.groovy.SystemGroovy plugin="groovy@2.2">
+      <source class="hudson.plugins.groovy.StringSystemScriptSource">
+        <script plugin="script-security@1.68">
+          <script>import groovy.json.*
+import java.io.*
+
+buildSubnetVariablesFileForStack("a");
+buildSubnetVariablesFileForStack("b");
+
+void buildSubnetVariablesFileForStack(String stackId){
+def JsonSlurper js = new JsonSlurper()
+
+def subnetsResponse = js.parse(new File("/var/jenkins_home/workspace/Update VPC Settings/subnets_${stackId}.json"))
+ 
+def subnetNames = [
+  "edge-subnet-us-east-1a",
+  "edge-subnet-us-east-1b",
+  "app-subnet-us-east-1a",
+  "app-subnet-us-east-1b",
+  "db-subnet-us-east-1a",
+  "db-subnet-us-east-1b",
+]
+
+def subnetAWSNames = [
+  "edge-subnet-us-east-1a":"Web-Subnet-AZ1",
+  "edge-subnet-us-east-1b":"Web-Subnet-AZ2",
+  "app-subnet-us-east-1a":"App-Subnet-AZ1",
+  "app-subnet-us-east-1b":"App-Subnet-AZ2",
+  "db-subnet-us-east-1a":"Database-Subnet-AZ1",
+  "db-subnet-us-east-1b":"Database-Subnet-AZ2",
+]
+
+def subnetVars = [:]
+String subnetVariables = ""
+
+for(def subnetName : subnetNames){
+  def subnet = getSubnetForName(subnetAWSNames.get(subnetName), subnetsResponse);
+  subnetVariables+="variable \"" + subnetName + "-id\" {\n";
+  subnetVariables+="    type = string\n";
+  subnetVariables+="    default = \""+ subnet.SubnetId +"\"\n";
+  subnetVariables+="}\n";
+  subnetVariables+="variable \"" + subnetName + "-cidr\" {\n";
+  subnetVariables+="    type = string\n";
+  subnetVariables+="    default = \""+ subnet.CidrBlock +"\"\n";
+  subnetVariables+="}\n";
+}
+def zoneId = build.buildVariableResolver.resolve("R53_Zone_ID")
+subnetVariables+="""
+variable "internal-dns-zone-id" {
+  type = string
+  default = "$zoneId"
+}
+"""
+def vpcId = build.buildVariableResolver.resolve("vpc_$stackId")
+subnetVariables+="""
+variable "target-vpc" {
+  type = string
+  default = "$vpcId"
+}
+"""
+def subnetGroupName = build.buildVariableResolver.resolve("db-subnet-group-name-$stackId")
+subnetVariables+="""
+variable "db-subnet-group-name" {
+  type = string
+  default = "$subnetGroupName"
+}
+"""
+
+println(subnetVariables)
+
+new File("/var/jenkins_home/workspace/Update VPC Settings/subnet_variables_${stackId}.tf").write(subnetVariables)
+}
+
+
+def getSubnetForName(String name, def subnetsResponse){
+  return subnetsResponse.Subnets.find(
+    {it-&gt;it.Tags.find(
+      {tag-&gt;return tag.Key.contentEquals("Name") &amp;&amp; tag.Value.contentEquals(name)}
+    )}
+  );
+}</script>
+          <sandbox>false</sandbox>
+        </script>
+      </source>
+    </hudson.plugins.groovy.SystemGroovy>
+    <hudson.tasks.Shell>
+      <command># Push new subnet variables files to bucket
+
+aws sts assume-role --duration-seconds 900 --role-arn $arn_role_cnc --role-session-name "configure-vpc-settings" &gt; assume-role-output.txt
+
+export AWS_ACCESS_KEY_ID=`grep AccessKeyId assume-role-output.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+export AWS_SECRET_ACCESS_KEY=`grep SecretAccessKey assume-role-output.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+export AWS_SESSION_TOKEN=`grep SessionToken assume-role-output.txt | cut -d ':' -f 2 | sed "s/[ ,\"]//g"`
+
+aws s3 cp subnet_variables_a.tf s3://$stack_s3_bucket/deployment_state_metadata/a/subnet_variables.tf 
+aws s3 cp subnet_variables_b.tf s3://$stack_s3_bucket/deployment_state_metadata/b/subnet_variables.tf 
+
+unset AWS_ACCESS_KEY_ID
+unset AWS_SECRET_ACCESS_KEY
+unset AWS_SESSION_TOKEN
+</command>
+    </hudson.tasks.Shell>
+  </builders>
+  <publishers/>
+  <buildWrappers/>
+</project>

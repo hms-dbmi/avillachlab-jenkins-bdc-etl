@@ -1,0 +1,157 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<flow-definition plugin="workflow-job@1540.v295eccc9778f">
+  <actions>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@2.2255.v56a_15e805f12"/>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@2.2255.v56a_15e805f12">
+      <jobProperties>
+        <string>org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty</string>
+        <string>hudson.plugins.copyartifact.CopyArtifactPermissionProperty</string>
+        <string>jenkins.model.BuildDiscarderProperty</string>
+      </jobProperties>
+      <triggers/>
+      <parameters>
+        <string>SKIP_TESTS</string>
+        <string>RESUME_FROM_RUN_ID</string>
+        <string>INCLUDE_PROCESSED</string>
+        <string>DATA_FOLDER</string>
+        <string>STUDY_FILTER</string>
+        <string>ENV</string>
+        <string>RUN_ID</string>
+        <string>PARALLELISM</string>
+        <string>JOB_TIMEOUT_SECONDS</string>
+        <string>BATCH_SIZE</string>
+        <string>PREFLIGHT_ONLY</string>
+        <string>MANAGED_INPUTS</string>
+        <string>RETRY_ON_INFRA</string>
+        <string>INSTANCE_TYPE</string>
+      </parameters>
+      <options/>
+    </org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction>
+  </actions>
+  <description></description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>30</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>30</artifactNumToKeep>
+        <removeLastBuild>false</removeLastBuild>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
+    <org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty>
+      <abortPrevious>false</abortPrevious>
+    </org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty>
+    <hudson.plugins.copyartifact.CopyArtifactPermissionProperty plugin="copyartifact@770.va_6c69e063442">
+      <projectNameList>
+        <string>*</string>
+      </projectNameList>
+    </hudson.plugins.copyartifact.CopyArtifactPermissionProperty>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>MANAGED_INPUTS</name>
+          <description>--managed-inputs: CSV with columns &quot;Study Abbreviated Name&quot;, &quot;Study Identifier&quot;, &quot;Data is ready to process&quot;, &quot;Data Processed&quot; (studies marked processed are not migrated)</description>
+          <defaultValue>s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/__migration__/managed_inputs.csv</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DATA_FOLDER</name>
+          <description>--data-folder: root of the per-study folders: {root}/{study_id}/rawData/ holding sstr_{study_id}.{v}.txt (or {study_id}*telemetry_report.tsv) or, as a fallback, {study_id}*Subject.MULTI.txt (+ optional *Sample.MULTI.txt, *Subject.data_dict*.xml); and {root}/{study_id}/legacy/data/{ABV}_PatientMapping.v2.csv</description>
+          <defaultValue>s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/BAM_testing</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>STUDY_FILTER</name>
+          <description>--study-filter: comma-separated study ids to process; blank processes every ready study</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>INCLUDE_PROCESSED</name>
+          <description>--include-processed: also migrate studies marked Data Processed in managed inputs (the migration pipeline sets this from its own INCLUDE_PROCESSED).</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>BATCH_SIZE</name>
+          <description>--batch-size: rows per batch insert</description>
+          <defaultValue>1000</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>PARALLELISM</name>
+          <description>--parallelism: studies migrated at once, 1-8. Each holds one participant-DB connection.</description>
+          <defaultValue>4</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>RESUME_FROM_RUN_ID</name>
+          <description>Run id of an earlier run over the same DATA_FOLDER (e.g. one that timed out). Studies it migrated successfully are copied from its reports instead of migrated again; the rest are migrated. Blank migrates every study.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>RUN_ID</name>
+          <description>Correlation id. Blank uses a sanitised BUILD_TAG. Appears in the report filename and the S3 report prefix.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>INSTANCE_TYPE</name>
+          <description>Runner instance type. Memory-bound: a study&apos;s patient mapping and its SSTR or MULTI subject ids are joined in memory.</description>
+          <defaultValue>r6i.large</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>JOB_TIMEOUT_SECONDS</name>
+          <description>How long to wait for the runner before giving up (monitor exits 124). Generous: every ready study, 600+ and growing, runs in this one job.</description>
+          <defaultValue>43200</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>SKIP_TESTS</name>
+          <description>Skip the JAR test suites. Off by default: the image the runner executes should be the artifact the tests ran against.</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>RETRY_ON_INFRA</name>
+          <description>Retry once on exit 4 (INFRASTRUCTURE_ERROR). Safe: loads are transactional and upserts are idempotent.</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>PREFLIGHT_ONLY</name>
+          <description>Validate the input layout and stop, without provisioning anything</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>ENV</name>
+          <description>Target environment. Selects etl-runners/environments/&lt;ENV&gt;.tfvars.</description>
+          <choices>
+            <string>development</string>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition" plugin="workflow-cps@4046.v90b_1b_9edec67">
+    <scm class="hudson.plugins.git.GitSCM" plugin="git@5.7.0">
+      <configVersion>2</configVersion>
+      <userRemoteConfigs>
+        <hudson.plugins.git.UserRemoteConfig>
+          <url>https://github.com/hms-dbmi/pic-sure-hpds-etl.git</url>
+          <credentialsId>git</credentialsId>
+        </hudson.plugins.git.UserRemoteConfig>
+      </userRemoteConfigs>
+      <branches>
+        <hudson.plugins.git.BranchSpec>
+          <name>*/BAM-microservices</name>
+        </hudson.plugins.git.BranchSpec>
+      </branches>
+      <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations>
+      <submoduleCfg class="empty-list"/>
+      <extensions/>
+    </scm>
+    <scriptPath>etl-runners/participants-migration/Jenkinsfile</scriptPath>
+    <lightweight>false</lightweight>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

@@ -1,0 +1,194 @@
+<?xml version="1.1" encoding="UTF-8"?><project>
+  <actions/>
+  <description/>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <com.sonyericsson.rebuild.RebuildSettings plugin="rebuild@338.va_0a_b_50e29397">
+      <autoRebuild>false</autoRebuild>
+      <rebuildDisabled>false</rebuildDisabled>
+    </com.sonyericsson.rebuild.RebuildSettings>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>ROLE_ARN</name>
+          <defaultValue>$arn_role_app</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>ami_id</name>
+          <defaultValue>ami-00d6822f1b6699840</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>infrastructure_git_hash</name>
+          <defaultValue>genomic-etl-nextflow</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>deployment_git_hash</name>
+          <defaultValue>88f8d86caa826c71593b9e61eb06d35a67a1c1ec</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>input_s3_bucket</name>
+          <defaultValue>nih-nhlbi-topmed-freeze9-batch5-phs001607-c5/phg001629.v1.TOPMed_WGS_IPF_v3_frz9.genotype-calls-vcf.WGS_markerset_grc38.c5.HMB-IRB-NPU</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>output_s3_bucket</name>
+          <defaultValue>avillach-biodatacatalyst-deployments-3drb48r</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>study_id</name>
+          <defaultValue>phs001607</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>consent_group_tag</name>
+          <defaultValue>.c1</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>chrom_number</name>
+          <defaultValue>21</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>study_consent_group</name>
+          <defaultValue>c1</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>study_name</name>
+          <defaultValue>IPF</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>terminate_on_completion</name>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>input_s3_account</name>
+          <choices class="java.util.Arrays$ArrayList">
+            <a class="string-array">
+              <string>600168050588</string>
+              <string>714862078411</string>
+            </a>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>freeze_number</name>
+          <choices class="java.util.Arrays$ArrayList">
+            <a class="string-array">
+              <string>9</string>
+              <string>10</string>
+            </a>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>az</name>
+          <defaultValue>us-east-1a</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <scm class="hudson.plugins.git.GitSCM" plugin="git@5.8.1">
+    <configVersion>2</configVersion>
+    <userRemoteConfigs>
+      <hudson.plugins.git.UserRemoteConfig>
+        <url>https://github.com/hms-dbmi/avillachlab-secure-infrastructure</url>
+      </hudson.plugins.git.UserRemoteConfig>
+    </userRemoteConfigs>
+    <branches>
+      <hudson.plugins.git.BranchSpec>
+        <name>${infrastructure_git_hash}</name>
+      </hudson.plugins.git.BranchSpec>
+    </branches>
+    <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations>
+    <submoduleCfg class="empty-list"/>
+    <extensions/>
+  </scm>
+  <canRoam>true</canRoam>
+  <disabled>false</disabled>
+  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>
+  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
+  <triggers/>
+  <concurrentBuild>true</concurrentBuild>
+  <builders>
+    <hudson.tasks.Shell>
+      <command>#!/bin/bash
+cd genomic-etl-infrastructure-nextflow
+export start=`date +"%Y-%m-%dT%H:%M:%SZ"`
+export AWS_MAX_ATTEMPTS=9
+
+aws s3 cp s3://${output_s3_bucket}/genomic-etl/deployment_state_metadata/${study_id}${consent_group_tag}/${chrom_number}/genomic_etl_variables.tf .
+aws s3 cp s3://${output_s3_bucket}/genomic-etl/deployment_state_metadata/subnet_variables.tf .
+aws s3 cp s3://${output_s3_bucket}/genomic-etl/deployment_state_metadata/${study_id}${consent_group_tag}/${chrom_number}/terraform.tfstate .
+
+cd ../genomic-etl-infrastructure-nextflow
+export TF_LOG="INFO"
+terraform init
+terraform workspace select ${study_id}${consent_group_tag}-${chrom_number}-ws || terraform workspace new ${study_id}${consent_group_tag}-${chrom_number}-ws 
+terraform apply -auto-approve -var="az=${az}" -var="freeze_number=${freeze_number}" -var="s3_role=${arn_role_cnc}" -var="study_name=${study_name}" -var="output_s3_bucket=${output_s3_bucket}" -var="input_s3_account=${input_s3_account}" -var="input_s3_bucket=${input_s3_bucket}" -var="study_id=${study_id}" -var="chrom_number=${chrom_number}" -var="study_consent_group=${study_consent_group}" -var="consent_group_tag=${consent_group_tag}" -var="ami-id=${ami_id}"  -var="deployment_githash=`echo ${deployment_git_hash} |cut -c1-7`" -var="deployment_githash_long=${deployment_git_hash}"
+
+aws s3 cp terraform.tfstate s3://${stack_s3_bucket}/genomic-etl/deployment_state_metadata/${study_id}${consent_group_tag}/${chrom_number}/terraform.tfstate || echo 'tfstate for ec2 error'
+
+
+export fleetId=`aws ec2 describe-spot-fleet-requests --region us-east-1 --query "SpotFleetRequestConfigs[?SpotFleetRequestConfig.LaunchSpecifications[?TagSpecifications[?Tags[?Value == 'Genomic ETL Annotation Pipeline - ${study_id}${consent_group_tag} Chromosome ${chrom_number}']]] &amp;&amp; (SpotFleetRequestState == 'active' || SpotFleetRequestState=='open')].SpotFleetRequestId" --output text` &amp;&amp; echo fleet id ${fleetId}
+export restartCount=0
+while [ -z ${instanceId} ]
+do
+
+sleep 120
+export instanceId=`aws ec2 describe-spot-fleet-instances --spot-fleet-request-id ${fleetId} --query "ActiveInstances[?InstanceHealth=='healthy'].InstanceId" --region us-east-1 --output text`  &amp;&amp; echo "instance id: ${instanceId} (if empty, still waiting)"
+
+done
+
+echo first instance id ${instanceId}
+#check if the current active instance has the 'annotationcomplete' tag which indicates its finished processing
+while [[ -z $(aws --region=us-east-1 ec2 describe-tags --filters Name=resource-id,Values="${instanceId}" | grep AnnotationComplete) ]]
+do
+
+#gets the most recent 'launched' event and pulls the instance id, then compares it to the current instance id it had recorded
+export newInstanceId=`aws ec2 describe-spot-fleet-request-history --event-type instanceChange --spot-fleet-request-id ${fleetId} --start-time ${start} --query "reverse(sort_by(HistoryRecords, &amp;Timestamp))[?EventInformation.EventSubType=='launched'].EventInformation.InstanceId | [0]" --output text --region us-east-1 || ''`
+if [ -z ${newInstanceId} ]
+then
+echo "Cannot find instance id. If this error repeats there may be an issue with the spot instance";
+elif [ "${newInstanceId}" != "${instanceId}" ]
+then
+export restartCount=$(($restartCount+1))
+echo "Instance id changed. New instance id is ${newInstanceId} and server has been restarted $restartCount times";
+export instanceId=${newInstanceId};
+else
+echo "Instance $instanceId has not changed. Annotation in process";
+fi
+
+sleep 600
+
+done
+export annostatus=`aws --region=us-east-1 ec2 describe-tags --filters Name=resource-id,Values="${instanceId}" Name=key,Values=AnnotationComplete --query "Tags[?Value == 'true']" --output text`
+if [ -z $annostatus ]
+then
+echo 'Annotation not successful'
+exit 44
+fi
+
+if ($terminate_on_completion)
+then
+export VOLUME_ID=`aws ec2 describe-volumes --region=us-east-1 --filters Name='tag:label',Values=${study_id}${consent_group_tag}.chr${chrom_number} --query "Volumes[*].VolumeId" --output text`
+echo "volume id is $VOLUME_ID"
+aws ec2 cancel-spot-fleet-requests --region us-east-1 --spot-fleet-request-ids ${fleetId} --terminate-instances || $(echo 'could not terminate' &amp;&amp; exit 255)
+sleep 300
+aws ec2 detach-volume --region us-east-1 --volume-id $VOLUME_ID || echo 'volume already detached' 
+aws ec2 delete-volume --region us-east-1 --volume-id $VOLUME_ID &amp;&amp; echo 'volume deleted'
+fi
+</command>
+      <configuredLocalRules/>
+      <unstableReturn>44</unstableReturn>
+    </hudson.tasks.Shell>
+  </builders>
+  <publishers/>
+  <buildWrappers/>
+</project>

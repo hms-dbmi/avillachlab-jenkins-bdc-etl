@@ -1,0 +1,330 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<flow-definition plugin="workflow-job@1540.v295eccc9778f">
+  <actions>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@2.2255.v56a_15e805f12"/>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@2.2255.v56a_15e805f12">
+      <jobProperties>
+        <string>org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty</string>
+        <string>jenkins.model.BuildDiscarderProperty</string>
+      </jobProperties>
+      <triggers/>
+      <parameters>
+        <string>IF_LAST_RUN_FAILED</string>
+        <string>SPLIT_LARGE_CONCURRENCY</string>
+        <string>PARTICIPANTS_TIMEOUT_SECONDS</string>
+        <string>SPLIT_USE_RUNNER_POOL</string>
+        <string>DB_RESTORE_FROM</string>
+        <string>SPLIT_TIMEOUT_BASE_SECONDS</string>
+        <string>DB_BACKUP_JOB</string>
+        <string>STUDY_FILTER</string>
+        <string>MERGE_ALLCONCEPTS_TIMEOUT_SECONDS</string>
+        <string>ENV</string>
+        <string>VCF_INDEXES_OUTPUT</string>
+        <string>ALL_CONCEPTS_JOB</string>
+        <string>PARTICIPANTS_PARALLELISM</string>
+        <string>PREFLIGHT_ONLY</string>
+        <string>MANAGED_INPUTS</string>
+        <string>MERGE_ALLCONCEPTS_JOB</string>
+        <string>SPLIT_LARGE_STUDY_GB</string>
+        <string>SPLIT_ALLCONCEPTS_JOB</string>
+        <string>ALLCONCEPTS_MANIFEST_JOB</string>
+        <string>QA_FETCH_MISSING_SUMMARIES</string>
+        <string>MERGE_ALLCONCEPTS_PARALLELISM</string>
+        <string>VCF_INDEXES_JOB</string>
+        <string>SPLIT_POOL_TIMEOUT_SECONDS</string>
+        <string>PARTICIPANTS_RESUME_FROM_RUN_ID</string>
+        <string>INCLUDE_PROCESSED</string>
+        <string>DATA_ROOT</string>
+        <string>QA_PIPELINE_COUNTS_JOB</string>
+        <string>OVERWRITE_DB</string>
+        <string>SPLIT_CONCURRENCY</string>
+        <string>GLOBAL_ALLCONCEPTS_TIMEOUT_SECONDS</string>
+        <string>CONTINUE_ON_STUDY_FAILURE</string>
+        <string>SPLIT_LARGE_INSTANCE_TYPE</string>
+        <string>BATCH_SIZE</string>
+        <string>DB_START_JOB</string>
+        <string>SPLIT_LARGE_TIMEOUT_SECONDS</string>
+        <string>RUN_INTEGRATION_TESTS</string>
+        <string>MERGE_ALLCONCEPTS_INPUT</string>
+        <string>PARTICIPANTS_MIGRATION_JOB</string>
+        <string>ALL_CONCEPTS_OUTPUT</string>
+        <string>SPLIT_TIMEOUT_SECONDS_PER_GB</string>
+      </parameters>
+      <options/>
+    </org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction>
+  </actions>
+  <description></description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>30</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>10</artifactNumToKeep>
+        <removeLastBuild>false</removeLastBuild>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
+    <org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty>
+      <abortPrevious>false</abortPrevious>
+    </org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>MANAGED_INPUTS</name>
+          <description>participants-migration --managed-inputs: study list CSV with &quot;Study Abbreviated Name&quot;, &quot;Study Identifier&quot;, &quot;Data is ready to process&quot;</description>
+          <defaultValue>s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/__migration__/managed_inputs.csv</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DATA_ROOT</name>
+          <description>Root of the per-study folders, one per study id. Must be an s3:// URI. Inputs: {root}/{study_id}/legacy/allConcepts/ (pre-split allConcepts), {root}/{study_id}/legacy/data/ (patient mapping), {root}/{study_id}/rawData/ (SSTR, or the Subject/Sample MULTI fallback). Outputs: {root}/{study_id}/allConcepts/c{code}/ (split + merged allConcepts) and {root}/{study_id}/mappings/&lt;build-tag&gt;/ (hpds id mapping).</description>
+          <defaultValue>s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/BAM_testing</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>BATCH_SIZE</name>
+          <description>Rows per batch insert, passed to every migration job</description>
+          <defaultValue>1000</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>PARTICIPANTS_PARALLELISM</name>
+          <description>participants-migration --parallelism: studies migrated at once, 1-8</description>
+          <defaultValue>4</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>PARTICIPANTS_RESUME_FROM_RUN_ID</name>
+          <description>participants-migration --resume-from: run id of an earlier participants-migration run over the same DATA_ROOT, e.g. &lt;build-tag&gt;-participants of a run that timed out. Studies it migrated are copied, not migrated again. Blank migrates every study.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>PARTICIPANTS_TIMEOUT_SECONDS</name>
+          <description>How long participants-migration waits for its runner before giving up (exit 124). Passed explicitly: a downstream job left out of the build call gets the default from its previous build, not from its current Jenkinsfile.</description>
+          <defaultValue>43200</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>STUDY_FILTER</name>
+          <description>Comma-separated study ids; blank runs every ready study (with INCLUDE_PROCESSED unchecked, every ready study not yet marked Data Processed). Applies to the participants and split stages only -- the VCF stage covers every selected study and the global AllConcepts, merge and manifest stages ALL ready studies, so a filtered rerun still ends with complete artifacts.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>INCLUDE_PROCESSED</name>
+          <description>Migrate, split and index studies marked Data Processed too. The migration sheet marks the studies the legacy system already processed, which are exactly what the migration regenerates; without this it sees no work. Uncheck only to re-run over a sheet this pipeline has since marked processed: the participants, split and VCF stages then skip those studies, and the global AllConcepts, merge and manifest stages still cover every ready study, from their earlier artifacts.</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>PARTICIPANTS_MIGRATION_JOB</name>
+          <description>Jenkins job that runs etl-runners/participants-migration/Jenkinsfile</description>
+          <defaultValue>participants-migration</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SPLIT_ALLCONCEPTS_JOB</name>
+          <description>Jenkins job that runs etl-runners/split-allconcepts/Jenkinsfile</description>
+          <defaultValue>split-allconcepts</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>ALL_CONCEPTS_JOB</name>
+          <description>Jenkins job that runs the generate-global-all-concepts runner</description>
+          <defaultValue>generate-global-all-concepts</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>ALL_CONCEPTS_OUTPUT</name>
+          <description>Output location for global_AllConcepts.csv. Must be an s3:// URI.</description>
+          <defaultValue>s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/__migration__/global_allconcepts/</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>VCF_INDEXES_JOB</name>
+          <description>Jenkins job that runs the create-vcf-indexes runner</description>
+          <defaultValue>create-vcf-indexes</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>VCF_INDEXES_OUTPUT</name>
+          <description>Output location for vcfIndex.tsv and SampleIds.csv. Must be an s3:// URI.</description>
+          <defaultValue>s3://bdc-etl-data-d0d6191/avillach-73-bdcatalyst-etl/__migration__/vcf_indexes/</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>MERGE_ALLCONCEPTS_JOB</name>
+          <description>Jenkins job that runs the merge-allconcepts runner</description>
+          <defaultValue>merge-allconcepts</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>GLOBAL_ALLCONCEPTS_TIMEOUT_SECONDS</name>
+          <description>How long generate-global-all-concepts may run before it is failed as stuck (exit 124), inside that job&apos;s own 4 h limit. Passed explicitly: a downstream job left out of the build call gets the default from its previous build, not from its current Jenkinsfile.</description>
+          <defaultValue>10800</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>MERGE_ALLCONCEPTS_PARALLELISM</name>
+          <description>merge-allconcepts --parallelism: consent folders merged at once, 1-16</description>
+          <defaultValue>8</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>MERGE_ALLCONCEPTS_TIMEOUT_SECONDS</name>
+          <description>How long merge-allconcepts may run before it is failed as stuck (exit 124)</description>
+          <defaultValue>14400</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>MERGE_ALLCONCEPTS_INPUT</name>
+          <description>S3 prefix to scan for {study_id}/allConcepts/c{code}/ folders to merge. Blank defaults to DATA_ROOT.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>ALLCONCEPTS_MANIFEST_JOB</name>
+          <description>Jenkins job that writes the versioned allConcepts_manifest.csv at DATA_ROOT</description>
+          <defaultValue>generate-allconcepts-manifest</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DB_START_JOB</name>
+          <description>Jenkins job that runs etl-runners/participant-db/Jenkinsfile.start</description>
+          <defaultValue>participant-db-start</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DB_BACKUP_JOB</name>
+          <description>Jenkins job that runs etl-runners/participant-db/Jenkinsfile.backup (end of every run, before QA)</description>
+          <defaultValue>participant-db-backup</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>QA_PIPELINE_COUNTS_JOB</name>
+          <description>Jenkins job that runs etl-runners/qa-pipeline-counts/Jenkinsfile as the last stage: every ready study&apos;s counts per consent group vs its dbGaP summary. Its runner needs HTTPS egress to www.ncbi.nlm.nih.gov when QA_FETCH_MISSING_SUMMARIES is checked. Blank skips it.</description>
+          <defaultValue>qa-pipeline-counts</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>QA_FETCH_MISSING_SUMMARIES</name>
+          <description>QA pipeline counts: fetch each summary missing under DATA_ROOT from dbGaP&apos;s API (and cache it under {study}/qa/). Unchecked, a study with no summary file fails QA (SUMMARY_MISSING) and dbGaP is not asked.</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>OVERWRITE_DB</name>
+          <description>Replace the participant database before this run with DB_RESTORE_FROM (blank = the latest clean backup), whether or not one is up. A running database is saved to participant_db_pre_overwrite.tar first.</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DB_RESTORE_FROM</name>
+          <description>What a new or replaced participant database is loaded from: blank = the latest clean backup, &quot;none&quot; = a fresh schema, a file under backups/, or an s3:// URI. Ignored when the database is up and OVERWRITE_DB is false.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>IF_LAST_RUN_FAILED</name>
+          <description>If the previous pipeline run failed, its writes are still in the live database: restore-clean (default) replaces it from the latest clean backup before this run; continue builds on it.</description>
+          <choices>
+            <string>restore-clean</string>
+            <string>continue</string>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>SPLIT_USE_RUNNER_POOL</name>
+          <description>Run the split builds on a pool of SPLIT_CONCURRENCY worker instances that stay up for the whole stage and take study after study, instead of booting a fresh instance per study.</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SPLIT_CONCURRENCY</name>
+          <description>Runner-pool workers (at most 50): studies under SPLIT_LARGE_STUDY_GB run on them one after another. With SPLIT_USE_RUNNER_POOL off, the most split builds at once.</description>
+          <defaultValue>5</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SPLIT_LARGE_STUDY_GB</name>
+          <description>Studies whose legacy allConcepts input is this many GiB or more each run on their own instance, with a root volume of twice the input plus 50 GiB (at least 100). 0 sends every study to the pool.</description>
+          <defaultValue>5</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SPLIT_LARGE_CONCURRENCY</name>
+          <description>Most large studies running at once on their own instances, alongside the pool.</description>
+          <defaultValue>2</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SPLIT_LARGE_INSTANCE_TYPE</name>
+          <description>Instance type for large studies.</description>
+          <defaultValue>r6i.xlarge</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SPLIT_LARGE_TIMEOUT_SECONDS</name>
+          <description>Least time one large study gets before it is failed as stuck (exit 124). Its timeout grows with its input; see SPLIT_TIMEOUT_SECONDS_PER_GB.</description>
+          <defaultValue>14400</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SPLIT_POOL_TIMEOUT_SECONDS</name>
+          <description>Least time one pool-lane study gets before it is failed as stuck (exit 124), its worker then retired. Includes the worker&apos;s boot for its first study. Its timeout grows with its input; see SPLIT_TIMEOUT_SECONDS_PER_GB.</description>
+          <defaultValue>3600</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SPLIT_TIMEOUT_BASE_SECONDS</name>
+          <description>Size-scaled split timeout: this plus SPLIT_TIMEOUT_SECONDS_PER_GB per GiB of the study&apos;s allConcepts input, never less than its lane&apos;s minimum above.</description>
+          <defaultValue>1800</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SPLIT_TIMEOUT_SECONDS_PER_GB</name>
+          <description>Seconds allowed per GiB of allConcepts input (default 10 minutes: a 30 GiB study gets 5.5 hours). Raise it if large studies time out while still making progress.</description>
+          <defaultValue>600</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>CONTINUE_ON_STUDY_FAILURE</name>
+          <description>Keep splitting remaining studies when one fails. Each study is independent.</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>RUN_INTEGRATION_TESTS</name>
+          <description>Run the Testcontainers *IT suites (needs a Docker daemon on the agent). These are the only checks that assert real DB state, so leaving them on is strongly preferred before a migration.</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>PREFLIGHT_ONLY</name>
+          <description>Validate every migration input layout and stop, without provisioning anything (the participant DB included)</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>ENV</name>
+          <description>Target environment. Selects etl-runners/environments/&lt;ENV&gt;.tfvars for account, network, and DB settings.</description>
+          <choices>
+            <string>development</string>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition" plugin="workflow-cps@4046.v90b_1b_9edec67">
+    <scm class="hudson.plugins.git.GitSCM" plugin="git@5.7.0">
+      <configVersion>2</configVersion>
+      <userRemoteConfigs>
+        <hudson.plugins.git.UserRemoteConfig>
+          <url>https://github.com/hms-dbmi/pic-sure-hpds-etl</url>
+        </hudson.plugins.git.UserRemoteConfig>
+      </userRemoteConfigs>
+      <branches>
+        <hudson.plugins.git.BranchSpec>
+          <name>*/BAM-microservices</name>
+        </hudson.plugins.git.BranchSpec>
+      </branches>
+      <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations>
+      <submoduleCfg class="empty-list"/>
+      <extensions/>
+    </scm>
+    <scriptPath>Jenkinsfile.migration</scriptPath>
+    <lightweight>true</lightweight>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

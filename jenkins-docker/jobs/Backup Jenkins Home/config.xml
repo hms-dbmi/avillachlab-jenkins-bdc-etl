@@ -1,7 +1,6 @@
-<?xml version='1.1' encoding='UTF-8'?>
-<project>
+<?xml version="1.1" encoding="UTF-8"?><project>
   <actions/>
-  <description></description>
+  <description/>
   <keepDependencies>false</keepDependencies>
   <properties/>
   <scm class="hudson.scm.NullSCM"/>
@@ -13,7 +12,7 @@
   <concurrentBuild>false</concurrentBuild>
   <builders>
     <hudson.tasks.Shell>
-      <command>tar --exclude=&quot;*.tar.gz&quot; --exclude=&quot;workspace&quot; --exclude=&quot;builds&quot; --exclude=&quot;nextBuildNumber&quot; -cvzf jenkins_home.tar.gz /var/jenkins_home</command>
+      <command>tar --exclude="*.tar.gz" --exclude="workspace" --exclude="builds" --exclude="nextBuildNumber" -cvzf jenkins_home.tar.gz /var/jenkins_home</command>
     </hudson.tasks.Shell>
   </builders>
   <publishers/>

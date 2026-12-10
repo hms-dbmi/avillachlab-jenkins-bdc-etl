@@ -1,0 +1,195 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<flow-definition plugin="workflow-job@1540.v295eccc9778f">
+  <actions>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobAction plugin="pipeline-model-definition@2.2255.v56a_15e805f12"/>
+    <org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction plugin="pipeline-model-definition@2.2255.v56a_15e805f12">
+      <jobProperties>
+        <string>org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty</string>
+        <string>hudson.plugins.copyartifact.CopyArtifactPermissionProperty</string>
+        <string>jenkins.model.BuildDiscarderProperty</string>
+      </jobProperties>
+      <triggers/>
+      <parameters>
+        <string>SKIP_TESTS</string>
+        <string>PREBUILT_IMAGE_TAR</string>
+        <string>CONCURRENCY</string>
+        <string>STUDY_FILTER</string>
+        <string>ENV</string>
+        <string>DBGAP_TIMEOUT_SECONDS</string>
+        <string>DBGAP_MAX_ATTEMPTS</string>
+        <string>RUN_ID</string>
+        <string>DBGAP_GIVE_UP_AFTER</string>
+        <string>JOB_TIMEOUT_SECONDS</string>
+        <string>DBGAP_BASE_URL</string>
+        <string>DBGAP_DEADLINE_SECONDS</string>
+        <string>MANAGED_INPUTS</string>
+        <string>LOAD_COUNTS</string>
+        <string>DBGAP_INITIAL_BACKOFF_SECONDS</string>
+        <string>RETRY_ON_INFRA</string>
+        <string>DBGAP_MAX_BACKOFF_SECONDS</string>
+        <string>DBGAP_UNREACHABLE_PAUSE_SECONDS</string>
+        <string>INSTANCE_TYPE</string>
+      </parameters>
+      <options/>
+    </org.jenkinsci.plugins.pipeline.modeldefinition.actions.DeclarativeJobPropertyTrackerAction>
+  </actions>
+  <description></description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <com.sonyericsson.rebuild.RebuildSettings plugin="rebuild@338.va_0a_b_50e29397">
+      <autoRebuild>false</autoRebuild>
+      <rebuildDisabled>false</rebuildDisabled>
+    </com.sonyericsson.rebuild.RebuildSettings>
+    <hudson.plugins.copyartifact.CopyArtifactPermissionProperty plugin="copyartifact@770.va_6c69e063442">
+      <projectNameList>
+        <string>*</string>
+      </projectNameList>
+    </hudson.plugins.copyartifact.CopyArtifactPermissionProperty>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>50</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>50</artifactNumToKeep>
+        <removeLastBuild>false</removeLastBuild>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
+    <org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty>
+      <abortPrevious>false</abortPrevious>
+    </org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>MANAGED_INPUTS</name>
+          <description>--managed-inputs: CSV whose studies marked ready are checked, by Study Identifier and Version (local path or s3://). Blank uses the configured etl.managed-inputs.uri.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>LOAD_COUNTS</name>
+          <description>--load-counts: this run&apos;s participants loaded per consent group, a CSV with study_id,consent_code,participants_loaded[,source] (s3:// URI). Other columns are ignored, so the migration report&apos;s migration_consent_counts.csv also works. Studies it does not list, or lists with a blank participants_loaded, are compared DB vs dbGaP only. Blank skips the load-report check.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>STUDY_FILTER</name>
+          <description>--study-filter: comma-separated study ids to check. Blank checks every ready study.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>CONCURRENCY</name>
+          <description>--concurrency: studies looked up in dbGaP at once, 1-16 (each call takes ~10 s).</description>
+          <defaultValue>4</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DBGAP_BASE_URL</name>
+          <description>--dbgap-base-url: the dbGaP SSTR study endpoint; {phs}.{v}/summary is appended.</description>
+          <defaultValue>https://www.ncbi.nlm.nih.gov/gap/sstr/api/v1/study</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DBGAP_MAX_ATTEMPTS</name>
+          <description>--dbgap-max-attempts: requests per study, retries included, 1-20.</description>
+          <defaultValue>3</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DBGAP_INITIAL_BACKOFF_SECONDS</name>
+          <description>--dbgap-initial-backoff-seconds: wait after the first failed request, doubling per retry, 0-600.</description>
+          <defaultValue>60</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DBGAP_MAX_BACKOFF_SECONDS</name>
+          <description>--dbgap-max-backoff-seconds: longest wait between retries, 1-3600 (a Retry-After header is honoured instead, up to 5 minutes).</description>
+          <defaultValue>120</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DBGAP_TIMEOUT_SECONDS</name>
+          <description>--dbgap-timeout-seconds: per-request timeout, 1-600.</description>
+          <defaultValue>60</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DBGAP_GIVE_UP_AFTER</name>
+          <description>--dbgap-give-up-after: stop asking dbGaP once this many studies in a row got no usable answer (1-1000), so an outage ends with the report rather than retrying every study; the rest are UNVERIFIED.</description>
+          <defaultValue>20</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DBGAP_UNREACHABLE_PAUSE_SECONDS</name>
+          <description>--dbgap-unreachable-pause-seconds: after a study fails because dbGaP could not be connected to (connection error or connect timeout, after its retries), no new study lookup starts for this long, 0-3600 (0: no pause). Lookups already running carry on.</description>
+          <defaultValue>120</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>DBGAP_DEADLINE_SECONDS</name>
+          <description>--dbgap-deadline-seconds: no lookup starts after this many seconds (1-86400). Keep it well inside JOB_TIMEOUT_SECONDS, so a slow dbGaP still ends with the report written rather than a monitor timeout (exit 124, no report).</description>
+          <defaultValue>5400</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>RUN_ID</name>
+          <description>Correlation id. Blank derives one from BUILD_NUMBER.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>INSTANCE_TYPE</name>
+          <description>Runner instance type.</description>
+          <defaultValue>t3.medium</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>JOB_TIMEOUT_SECONDS</name>
+          <description>How long to wait for the runner before giving up (monitor exits 124). ~600 studies at 4 at a time take ~30 minutes when dbGaP is healthy.</description>
+          <defaultValue>14400</defaultValue>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>PREBUILT_IMAGE_TAR</name>
+          <description>Runner image tarball already under s3://&lt;stack bucket&gt;/etl-runner/container/ (the orchestrator sets this). Skips Build JAR and Package runner image, and the tarball is not deleted afterwards. Blank builds and uploads a fresh image.</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>SKIP_TESTS</name>
+          <description>Skip the JAR test suites.</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>RETRY_ON_INFRA</name>
+          <description>Retry once on exit 4 (INFRASTRUCTURE_ERROR), e.g. dbGaP answering for no study at all after the retries.</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>ENV</name>
+          <description>Target environment. Selects etl-runners/environments/&lt;ENV&gt;.tfvars.</description>
+          <choices>
+            <string>development</string>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition" plugin="workflow-cps@4046.v90b_1b_9edec67">
+    <scm class="hudson.plugins.git.GitSCM" plugin="git@5.7.0">
+      <configVersion>2</configVersion>
+      <userRemoteConfigs>
+        <hudson.plugins.git.UserRemoteConfig>
+          <url>https://github.com/hms-dbmi/pic-sure-hpds-etl.git</url>
+        </hudson.plugins.git.UserRemoteConfig>
+      </userRemoteConfigs>
+      <branches>
+        <hudson.plugins.git.BranchSpec>
+          <name>*/BAM-microservices</name>
+        </hudson.plugins.git.BranchSpec>
+      </branches>
+      <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations>
+      <submoduleCfg class="empty-list"/>
+      <extensions/>
+    </scm>
+    <scriptPath>etl-runners/qa-consent-counts/Jenkinsfile</scriptPath>
+    <lightweight>true</lightweight>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>
