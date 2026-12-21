@@ -1,0 +1,776 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<project>
+  <actions/>
+  <description>TEMPORARY UTILITY. Removes retired subjects from one study&apos;s patient mapping and allConcepts files in the 73 bucket. A subject is retired when its source subject id in the patient mapping is not among the SSTR dbgap_subject_id values with CONSENT other than 0. Records of other subjects are kept byte-identical. Optionally merges the companion allConcepts files into the main one. Originals are copied to &lt;study&gt;/oldData/&lt;phs&gt;/retire-&lt;UTC timestamp&gt;/ before anything is replaced. Run with APPLY=false first. Delete this job when the retirement is done.</description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>STUDY_ABV</name>
+          <description>Study abbreviation, e.g. recover_adult. Required.</description>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>STUDY_ID</name>
+          <description>Study accession, must match ^phs[0-9]{6}$. The SSTR file name must contain it. Required.</description>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SSTR_S3_URL</name>
+          <description>Full s3 URL of the current dbGaP subject-sample table (SSTR) file. A bucket starting with nih-nhlbi- is read with the NHLBI role; any other bucket with the dbgap-etl role. Required.</description>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>NHLBI_ACCOUNT</name>
+          <description>NHLBI account number; used only when the SSTR bucket starts with nih-nhlbi-.</description>
+          <defaultValue>714862078411</defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>EXPECTED_REMOVED</name>
+          <description>Number of retired subjects you expect to be removed (non-negative integer). The job refuses if the computed count differs. Required.</description>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>MERGE_INTO_MAIN</name>
+          <description>true: append the records of the companion files (&lt;phs&gt;_allConcepts_new_search_with_data_analyzer.&lt;tag&gt;.csv) whose concept path is not already in the main file (&lt;phs&gt;_allConcepts_new_search_with_data_analyzer.csv) to the main file. The companion files are kept, with the retired subjects removed. Refuses if a concept path present in both has a different record count, or if a concept path not in the main file occurs in more than one companion file. false: filter every file only.</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>APPLY</name>
+          <description>false: dry run, report only, nothing is uploaded. true: back up the originals and replace the mapping and allConcepts files.</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+    <hudson.plugins.disk__usage.DiskUsageProperty plugin="disk-usage@1.3"/>
+    <com.sonyericsson.jenkins.plugins.bfa.model.ScannerJobProperty plugin="build-failure-analyzer@2.6.1">
+      <doNotScan>false</doNotScan>
+    </com.sonyericsson.jenkins.plugins.bfa.model.ScannerJobProperty>
+  </properties>
+  <scm class="hudson.scm.NullSCM"/>
+  <canRoam>true</canRoam>
+  <disabled>false</disabled>
+  <blockBuildWhenDownstreamBuilding>false</blockBuildWhenDownstreamBuilding>
+  <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
+  <jdk>(System)</jdk>
+  <triggers/>
+  <concurrentBuild>false</concurrentBuild>
+  <builders>
+    <hudson.tasks.Shell>
+      <command>#!/bin/bash
+# Temporary utility: remove retired subjects from one study&apos;s patient mapping and
+# allConcepts files in the 73 bucket. Dry run unless APPLY is true.
+set -euo pipefail
+umask 077
+
+BUCKET=avillach-73-bdcatalyst-etl
+DBGAP_ROLE=arn:aws:iam::736265540791:role/dbgap-etl
+WORK=&quot;${WORKSPACE:-$PWD}/retire-work&quot;
+BP=&quot;&quot;
+BACKUP_STARTED=&quot;&quot;
+APPLY_STARTED=&quot;&quot;
+REPLACED=0
+BASE_AK=&quot;${AWS_ACCESS_KEY_ID:-}&quot;
+BASE_SK=&quot;${AWS_SECRET_ACCESS_KEY:-}&quot;
+BASE_ST=&quot;${AWS_SESSION_TOKEN:-}&quot;
+
+die() { echo &quot;refused: $*&quot; &gt;&amp;2; exit 1; }
+die3() { echo &quot;refused: $*&quot; &gt;&amp;2; exit 3; }
+trim() { local s=&quot;$1&quot;; s=&quot;${s#&quot;${s%%[![:space:]]*}&quot;}&quot;; s=&quot;${s%&quot;${s##*[![:space:]]}&quot;}&quot;; printf &apos;%s&apos; &quot;$s&quot;; }
+
+cleanup_work() { rm -rf &quot;$WORK/in&quot; &quot;$WORK/out/data&quot; &quot;$WORK/out/completed&quot;; }
+
+on_exit() { # runs on every exit: report a failure, delete inputs and outputs, keep the exit status
+  local rc=$?
+  if [[ $rc -ne 0 ]]; then
+    if [[ -n &quot;$APPLY_STARTED&quot; &amp;&amp; $REPLACED -gt 0 ]]; then
+      echo &quot;FAILED after $REPLACED object(s) were replaced; originals are partly replaced. Backup of the originals: $BP&quot; &gt;&amp;2
+      echo &quot;restore: copy $BP/data/ and $BP/completed/ back to s3://$BUCKET/$ABV_LC/data/ and s3://$BUCKET/$COMP_PREFIX&quot; &gt;&amp;2
+    elif [[ -n &quot;$BACKUP_STARTED&quot; ]]; then
+      echo &quot;FAILED before any original was replaced; nothing was replaced. Backup so far: $BP&quot; &gt;&amp;2
+    fi
+  fi
+  cleanup_work || true
+  exit &quot;$rc&quot;
+}
+trap on_exit EXIT
+
+STUDY_ABV=$(trim &quot;${STUDY_ABV:-}&quot;)
+STUDY_ID=$(trim &quot;${STUDY_ID:-}&quot;)
+SSTR_S3_URL=$(trim &quot;${SSTR_S3_URL:-}&quot;)
+NHLBI_ACCOUNT=$(trim &quot;${NHLBI_ACCOUNT:-}&quot;)
+EXPECTED_REMOVED=$(trim &quot;${EXPECTED_REMOVED:-}&quot;)
+APPLY=$(trim &quot;${APPLY:-false}&quot;)
+MERGE_INTO_MAIN=$(trim &quot;${MERGE_INTO_MAIN:-true}&quot;)
+
+[[ &quot;$STUDY_ABV&quot; =~ ^[A-Za-z0-9_]+$ ]] || die &quot;STUDY_ABV is required (letters, digits, underscore)&quot;
+[[ &quot;$STUDY_ID&quot; =~ ^phs[0-9]{6}$ ]] || die &quot;STUDY_ID must match ^phs[0-9]{6}$&quot;
+[[ &quot;$EXPECTED_REMOVED&quot; =~ ^[0-9]+$ ]] || die &quot;EXPECTED_REMOVED must be a non-negative integer&quot;
+[[ &quot;$APPLY&quot; == true || &quot;$APPLY&quot; == false ]] || die &quot;APPLY must be true or false&quot;
+[[ &quot;$MERGE_INTO_MAIN&quot; == true || &quot;$MERGE_INTO_MAIN&quot; == false ]] || die &quot;MERGE_INTO_MAIN must be true or false&quot;
+[[ &quot;$SSTR_S3_URL&quot; =~ ^s3://([^/]+)/(.+)$ ]] || die &quot;SSTR_S3_URL must be a full s3 URL&quot;
+SSTR_BUCKET=&quot;${BASH_REMATCH[1]}&quot;
+SSTR_KEY=&quot;${BASH_REMATCH[2]}&quot;
+SSTR_NAME=&quot;${SSTR_KEY##*/}&quot;
+[[ &quot;$SSTR_NAME&quot; == *&quot;$STUDY_ID&quot;* ]] || die &quot;SSTR file name does not contain $STUDY_ID&quot;
+
+ABV_LC=&quot;${STUDY_ABV,,}&quot;
+ABV_UC=&quot;${STUDY_ABV^^}&quot;
+MAP_NAME=&quot;${ABV_UC}_PatientMapping.v2.csv&quot;
+MAP_KEY=&quot;$ABV_LC/data/$MAP_NAME&quot;
+COMP_PREFIX=&quot;$ABV_LC/completed/$STUDY_ID/&quot;
+
+[[ -n &quot;$WORK&quot; &amp;&amp; &quot;$WORK&quot; != &quot;/&quot; ]] || die &quot;bad workspace&quot;
+rm -rf &quot;$WORK&quot;
+mkdir -p &quot;$WORK/in/data&quot; &quot;$WORK/in/completed&quot; &quot;$WORK/out/data&quot; &quot;$WORK/out/completed&quot;
+TOOL=&quot;$WORK/retire_tool.py&quot;
+
+# Helper written verbatim (quoted heredoc); run with python3 -I.
+cat &gt; &quot;$TOOL&quot; &lt;&lt;&apos;PY_EOF&apos;
+import argparse
+import csv
+import json
+import os
+import re
+import sys
+
+DIGITS = re.compile(r&apos;^[0-9]+$&apos;)
+STUDY_RE = re.compile(r&apos;^phs[0-9]{6}$&apos;)
+
+
+class Refuse(Exception):
+    pass
+
+
+def raise_field_limit():
+    limit = sys.maxsize
+    while True:
+        try:
+            csv.field_size_limit(limit)
+            return
+        except OverflowError:
+            limit = int(limit / 2)
+
+
+def norm(value):
+    value = value.replace(&apos;\xef\xbb\xbf&apos;, &apos;&apos;)
+    value = value.strip().strip(&apos;&quot;&apos;).strip()
+    if DIGITS.match(value):
+        return str(int(value))
+    return value
+
+
+class Tap(object):
+    &quot;&quot;&quot;Line iterator that remembers the raw text consumed for the current record.&quot;&quot;&quot;
+
+    def __init__(self, handle):
+        self.handle = handle
+        self.buf = []
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        line = next(self.handle)
+        self.buf.append(line)
+        return line
+
+    next = __next__
+
+
+def records(path):
+    # latin-1 maps every byte to one character, so text written back is byte-identical.
+    with open(path, &apos;r&apos;, encoding=&apos;latin-1&apos;, newline=&apos;&apos;) as handle:
+        tap = Tap(handle)
+        for fields in csv.reader(tap):
+            raw = &apos;&apos;.join(tap.buf)
+            lines = len(tap.buf)
+            del tap.buf[:]
+            yield raw, fields, lines
+
+
+def read_sstr(path, reasons):
+    with open(path, &apos;r&apos;, encoding=&apos;utf-8&apos;, errors=&apos;replace&apos;) as handle:
+        lines = handle.read().splitlines()
+    header = None
+    id_idx = consent_idx = None
+    current = set()
+    consent0 = set()
+    rows = 0
+    blank_ids = 0
+    bad_consent = 0
+    for line in lines:
+        if line.startswith(&apos;#&apos;) or not line.strip():
+            continue
+        parts = line.split(&apos;\t&apos;)
+        if header is None:
+            header = [p.replace(&apos;\ufeff&apos;, &apos;&apos;).strip() for p in parts]
+            if &apos;dbgap_subject_id&apos; not in header:
+                reasons.append(&apos;SSTR has no dbgap_subject_id column&apos;)
+                return current, consent0, rows, blank_ids
+            if &apos;CONSENT&apos; not in header:
+                reasons.append(&apos;SSTR has no CONSENT column&apos;)
+                return current, consent0, rows, blank_ids
+            id_idx = header.index(&apos;dbgap_subject_id&apos;)
+            consent_idx = header.index(&apos;CONSENT&apos;)
+            continue
+        rows += 1
+        parts = parts + [&apos;&apos;] * (len(header) - len(parts))
+        sid = norm(parts[id_idx])
+        if not sid:
+            blank_ids += 1
+            continue
+        consent = parts[consent_idx].strip()
+        if not DIGITS.match(consent):
+            bad_consent += 1
+            continue
+        if int(consent) == 0:
+            consent0.add(sid)
+        else:
+            current.add(sid)
+    if header is None:
+        reasons.append(&apos;SSTR has no header row&apos;)
+    if bad_consent:
+        reasons.append(&apos;SSTR has %d rows with a non-integer CONSENT&apos; % bad_consent)
+    consent0 -= current
+    return current, consent0, rows, blank_ids
+
+
+def read_mapping(path, reasons):
+    items = []  # (raw, source_id, patient_num); ids None for header/blank rows
+    seen_first = False
+    short = 0
+    for raw, fields, _lines in records(path):
+        if not fields or all(not x.strip() for x in fields):
+            items.append((raw, None, None))
+            continue
+        if not seen_first:
+            seen_first = True
+            if not DIGITS.match(norm(fields[0])):
+                items.append((raw, None, None))
+                continue
+        if len(fields) &lt; 3:
+            short += 1
+            items.append((raw, None, None))
+            continue
+        items.append((raw, norm(fields[0]), norm(fields[2])))
+    if short:
+        reasons.append(&apos;mapping has %d rows with fewer than 3 columns&apos; % short)
+    return items
+
+
+def duplicates(values):
+    seen = set()
+    dup = set()
+    for v in values:
+        if v in seen:
+            dup.add(v)
+        seen.add(v)
+    return len(dup)
+
+
+def filter_concepts(src, dst, removed):
+    stats = {&apos;header&apos;: False, &apos;records_in&apos;: 0, &apos;records_out&apos;: 0,
+             &apos;records_removed&apos;: 0, &apos;non_numeric_first_field_kept&apos;: 0,
+             &apos;multiline_records&apos;: 0, &apos;blank_lines&apos;: 0}
+    before = set()
+    after = set()
+    paths = {}
+    first = True
+    with open(dst, &apos;w&apos;, encoding=&apos;latin-1&apos;, newline=&apos;&apos;) as out:
+        for raw, fields, lines in records(src):
+            if not fields:  # a truly blank line: written through, not a record
+                stats[&apos;blank_lines&apos;] += 1
+                out.write(raw)
+                continue
+            key = norm(fields[0])
+            if first:
+                first = False
+                if not DIGITS.match(key):
+                    stats[&apos;header&apos;] = True
+                    out.write(raw)
+                    continue
+            stats[&apos;records_in&apos;] += 1
+            if lines &gt; 1:
+                stats[&apos;multiline_records&apos;] += 1
+            if DIGITS.match(key):
+                before.add(key)
+                if key in removed:
+                    stats[&apos;records_removed&apos;] += 1
+                    continue
+                after.add(key)
+            else:
+                stats[&apos;non_numeric_first_field_kept&apos;] += 1
+            out.write(raw)
+            stats[&apos;records_out&apos;] += 1
+            path = fields[1] if len(fields) &gt; 1 else &apos;&apos;
+            paths[path] = paths.get(path, 0) + 1
+    return stats, before, after, paths
+
+
+def split_names(study_id, names):
+    &quot;&quot;&quot;The main allConcepts file and its companions (&lt;main stem&gt;.&lt;tag&gt;.csv, any tag).&quot;&quot;&quot;
+    stem = &apos;%s_allConcepts_new_search_with_data_analyzer&apos; % study_id
+    main = stem + &apos;.csv&apos;
+    companions = [n for n in names if n != main and n.startswith(stem + &apos;.&apos;)
+                  and n.lower().endswith(&apos;.csv&apos;) and len(n) &gt; len(stem) + 5]
+    return (main if main in names else None), companions
+
+
+def line_ending(path):
+    prev = &apos;&apos;
+    with open(path, &apos;r&apos;, encoding=&apos;latin-1&apos;, newline=&apos;&apos;) as handle:
+        for chunk in iter(lambda: handle.read(1 &lt;&lt; 16), &apos;&apos;):
+            i = chunk.find(&apos;\n&apos;)
+            if i &gt;= 0:
+                return &apos;\r\n&apos; if (chunk[i - 1] if i &gt; 0 else prev) == &apos;\r&apos; else &apos;\n&apos;
+            prev = chunk[-1]
+    return &apos;\n&apos;
+
+
+def ends_without_newline(path):
+    size = os.path.getsize(path)
+    if not size:
+        return False
+    with open(path, &apos;rb&apos;) as handle:
+        handle.seek(size - 1)
+        return handle.read(1) != b&apos;\n&apos;
+
+
+def append_new_records(main_path, comp_path, has_header, main_counts, ending):
+    appended = skipped = 0
+    with open(main_path, &apos;a&apos;, encoding=&apos;latin-1&apos;, newline=&apos;&apos;) as out:
+        first = True
+        for raw, fields, _lines in records(comp_path):
+            if not fields:
+                continue
+            if first:
+                first = False
+                if has_header:
+                    continue
+            path = fields[1] if len(fields) &gt; 1 else &apos;&apos;
+            if path in main_counts:
+                skipped += 1
+                continue
+            if appended == 0 and ends_without_newline(main_path):
+                out.flush()
+                out.write(ending)
+            out.write(raw)
+            appended += 1
+    return appended, skipped
+
+
+def merge_companions(args, names, files, counts):
+    &quot;&quot;&quot;Append each companion&apos;s records whose concept path is not in the main file.&quot;&quot;&quot;
+    info = {&apos;enabled&apos;: args.merge == &apos;true&apos;, &apos;note&apos;: &apos;&apos;, &apos;main&apos;: None, &apos;companions&apos;: [],
+            &apos;main_records_before&apos;: 0, &apos;main_records_after&apos;: 0}
+    if not info[&apos;enabled&apos;]:
+        info[&apos;note&apos;] = &apos;merge off&apos;
+        return info
+    main, companions = split_names(args.study_id, names)
+    if main is None:
+        info[&apos;note&apos;] = &apos;no main file; nothing to merge&apos;
+        return info
+    if not companions:
+        info[&apos;note&apos;] = &apos;no companion files; nothing to merge&apos;
+        return info
+    stats = dict((f[&apos;name&apos;], f) for f in files)
+    main_counts = counts[main]
+    info[&apos;main&apos;] = main
+    info[&apos;main_records_before&apos;] = info[&apos;main_records_after&apos;] = stats[main][&apos;records_out&apos;]
+    plan = []
+    new_paths = dict((name, set(p for p in counts[name] if p not in main_counts)) for name in companions)
+    for name in companions:
+        comp = counts[name]
+        shared = [p for p in comp if p in main_counts]
+        others = set()
+        for other in companions:
+            if other != name:
+                others |= new_paths[other]
+        plan.append({&apos;name&apos;: name, &apos;records&apos;: stats[name][&apos;records_out&apos;],
+                     &apos;distinct_paths&apos;: len(comp), &apos;paths_in_main&apos;: len(shared),
+                     &apos;paths_with_different_count&apos;: sum(1 for p in shared if comp[p] != main_counts[p]),
+                     &apos;paths_shared_with_other_companions&apos;: len(new_paths[name] &amp; others),
+                     &apos;records_appended&apos;: 0, &apos;records_skipped_present&apos;: 0})
+    info[&apos;companions&apos;] = plan
+    if any(c[&apos;paths_with_different_count&apos;] or c[&apos;paths_shared_with_other_companions&apos;] for c in plan):
+        return info
+    out_dir = os.path.join(args.out_dir, &apos;completed&apos;)
+    main_path = os.path.join(out_dir, main)
+    ending = line_ending(main_path)
+    for entry in plan:
+        appended, skipped = append_new_records(
+            main_path, os.path.join(out_dir, entry[&apos;name&apos;]), stats[entry[&apos;name&apos;]][&apos;header&apos;],
+            main_counts, ending)
+        entry[&apos;records_appended&apos;] = appended
+        entry[&apos;records_skipped_present&apos;] = skipped
+        info[&apos;main_records_after&apos;] += appended
+    return info
+
+
+def cmd_filter(args):
+    reasons = []
+    if not STUDY_RE.match(args.study_id):
+        reasons.append(&apos;study id does not match the accession pattern&apos;)
+    if args.study_id not in os.path.basename(args.sstr_name):
+        reasons.append(&apos;SSTR file name does not contain the study id&apos;)
+    current, consent0, sstr_rows, blank_ids = read_sstr(args.sstr, reasons)
+    if not current and not any(&apos;SSTR&apos; in r for r in reasons):
+        reasons.append(&apos;SSTR has zero current subjects&apos;)
+    items = read_mapping(args.mapping, reasons)
+    data_rows = [i for i in items if i[1] is not None]
+    dup_ids = duplicates([i[1] for i in data_rows])
+    dup_nums = duplicates([i[2] for i in data_rows])
+    if dup_ids:
+        reasons.append(&apos;mapping has %d duplicated source subject ids&apos; % dup_ids)
+    if dup_nums:
+        reasons.append(&apos;mapping has %d duplicated patient nums&apos; % dup_nums)
+    mapped_ids = set(i[1] for i in data_rows)
+    mapped_nums = set(i[2] for i in data_rows)
+    new_subjects = len(current - mapped_ids)
+    if new_subjects:
+        reasons.append(&apos;%d current SSTR subjects are not in the mapping &apos;
+                       &apos;(not a removal-only update)&apos; % new_subjects)
+    retired = [i for i in data_rows if i[1] not in current]
+    if len(retired) != args.expected:
+        reasons.append(&apos;retired subjects %d != expected %d&apos; % (len(retired), args.expected))
+    names = sorted(n for n in os.listdir(args.completed_dir) if n.lower().endswith(&apos;.csv&apos;))
+    if not names:
+        reasons.append(&apos;no allConcepts csv files found&apos;)
+    if reasons:
+        for r in reasons:
+            print(&apos;refused: &apos; + r)
+        return 3
+
+    removed = set(i[2] for i in retired)
+    retired_raw = set(i[0] for i in retired)
+    map_name = os.path.basename(args.mapping)
+    os.makedirs(os.path.join(args.out_dir, &apos;data&apos;), exist_ok=True)
+    os.makedirs(os.path.join(args.out_dir, &apos;completed&apos;), exist_ok=True)
+
+    kept_rows = 0
+    with open(os.path.join(args.out_dir, &apos;data&apos;, map_name), &apos;w&apos;,
+              encoding=&apos;latin-1&apos;, newline=&apos;&apos;) as out:
+        retired_ids = set(i[1] for i in retired)
+        for raw, sid, _num in items:
+            if sid is not None and sid in retired_ids:
+                continue
+            out.write(raw)
+            if sid is not None:
+                kept_rows += 1
+
+    all_patients = set()
+    files = []
+    counts = {}
+    for name in names:
+        stats, before, after, paths = filter_concepts(
+            os.path.join(args.completed_dir, name),
+            os.path.join(args.out_dir, &apos;completed&apos;, name), removed)
+        all_patients |= before
+        stats[&apos;name&apos;] = name
+        stats[&apos;patients_before&apos;] = len(before)
+        stats[&apos;patients_after&apos;] = len(after)
+        stats[&apos;removed_patients_present&apos;] = len(before &amp; removed)
+        stats[&apos;patients_not_in_mapping&apos;] = len(before - mapped_nums)
+        files.append(stats)
+        counts[name] = paths
+    merge = merge_companions(args, names, files, counts)
+
+    report = {
+        &apos;study_id&apos;: args.study_id,
+        &apos;sstr_name&apos;: os.path.basename(args.sstr_name),
+        &apos;sstr_rows&apos;: sstr_rows,
+        &apos;sstr_rows_without_subject_id&apos;: blank_ids,
+        &apos;sstr_current_subjects&apos;: len(current),
+        &apos;sstr_consent0_subjects&apos;: len(consent0),
+        &apos;mapping_rows_in&apos;: len(data_rows),
+        &apos;mapping_rows_out&apos;: kept_rows,
+        &apos;retired_subjects&apos;: len(retired),
+        &apos;expected_removed&apos;: args.expected,
+        &apos;removed_patient_nums&apos;: len(removed),
+        &apos;concept_files&apos;: files,
+        &apos;merge&apos;: merge,
+        &apos;warning_concept_patients_not_in_mapping&apos;: len(all_patients - mapped_nums),
+    }
+    with open(os.path.join(args.out_dir, &apos;report.json&apos;), &apos;w&apos;) as handle:
+        json.dump(report, handle, indent=2, sort_keys=True)
+        handle.write(&apos;\n&apos;)
+    with open(os.path.join(args.out_dir, &apos;removed.tsv&apos;), &apos;w&apos;) as handle:
+        handle.write(&apos;source_subject_id\tpatient_num\n&apos;)
+        for _raw, sid, num in retired:
+            handle.write(&apos;%s\t%s\n&apos; % (sid, num))
+
+    print(&apos;sstr: rows=%d current_subjects=%d consent0_subjects=%d&apos;
+          % (sstr_rows, len(current), len(consent0)))
+    print(&apos;mapping: rows_in=%d rows_out=%d retired=%d expected=%d&apos;
+          % (len(data_rows), kept_rows, len(retired), args.expected))
+    for f in files:
+        print(&apos;concepts %s: records_in=%d records_out=%d records_removed=%d &apos;
+              &apos;patients_before=%d patients_after=%d removed_patients_present=%d &apos;
+              &apos;patients_not_in_mapping=%d header_lines=%d multiline_records=%d &apos;
+              &apos;non_numeric_first_field_kept=%d blank_lines=%d&apos;
+              % (f[&apos;name&apos;], f[&apos;records_in&apos;], f[&apos;records_out&apos;], f[&apos;records_removed&apos;],
+                 f[&apos;patients_before&apos;], f[&apos;patients_after&apos;],
+                 f[&apos;removed_patients_present&apos;], f[&apos;patients_not_in_mapping&apos;],
+                 int(f[&apos;header&apos;]), f[&apos;multiline_records&apos;],
+                 f[&apos;non_numeric_first_field_kept&apos;], f[&apos;blank_lines&apos;]))
+    if merge[&apos;note&apos;]:
+        print(&apos;merge: %s&apos; % merge[&apos;note&apos;])
+    else:
+        print(&apos;merge main %s: records_before=%d records_after=%d&apos;
+              % (merge[&apos;main&apos;], merge[&apos;main_records_before&apos;], merge[&apos;main_records_after&apos;]))
+        for c in merge[&apos;companions&apos;]:
+            print(&apos;merge companion %s: records=%d distinct_paths=%d paths_in_main=%d &apos;
+                  &apos;records_appended=%d records_skipped_present=%d &apos;
+                  &apos;paths_shared_with_other_companions=%d&apos;
+                  % (c[&apos;name&apos;], c[&apos;records&apos;], c[&apos;distinct_paths&apos;], c[&apos;paths_in_main&apos;],
+                     c[&apos;records_appended&apos;], c[&apos;records_skipped_present&apos;],
+                     c[&apos;paths_shared_with_other_companions&apos;]))
+    unequal = [c for c in merge[&apos;companions&apos;] if c[&apos;paths_with_different_count&apos;]]
+    lost = [f[&apos;name&apos;] for f in files if f[&apos;records_removed&apos;] and f[&apos;non_numeric_first_field_kept&apos;]]
+    if lost:
+        for name in lost:
+            print(&apos;refused: %s has removals and also records with a non-numeric first field &apos;
+                  &apos;after the header; the parse may have lost its place&apos; % name)
+        return 3
+    if unequal:
+        for c in unequal:
+            print(&apos;refused: %s has %d concept paths already in the main file with a different &apos;
+                  &apos;record count; an earlier merge may be partial&apos;
+                  % (c[&apos;name&apos;], c[&apos;paths_with_different_count&apos;]))
+        return 3
+    shared = [c for c in merge[&apos;companions&apos;] if c[&apos;paths_shared_with_other_companions&apos;]]
+    if shared:
+        for c in shared:
+            print(&apos;refused: %s shares %d concept paths with another companion file that are not &apos;
+                  &apos;in the main file&apos; % (c[&apos;name&apos;], c[&apos;paths_shared_with_other_companions&apos;]))
+        return 3
+    print(&apos;warning: allConcepts patient nums not in mapping (pre-existing): %d&apos;
+          % report[&apos;warning_concept_patients_not_in_mapping&apos;])
+    return 0
+
+
+def cmd_listing(args):
+    text = sys.stdin.read().strip()
+    try:
+        data = json.loads(text) if text else {}
+    except ValueError:
+        sys.stderr.write(&apos;error: listing is not valid JSON\n&apos;)
+        return 2
+    lines = []
+    for obj in data.get(&apos;Contents&apos;) or []:
+        key = obj[&apos;Key&apos;]
+        if args.mode == &apos;exact&apos;:
+            ok = key == args.prefix
+        else:
+            rest = key[len(args.prefix):] if key.startswith(args.prefix) else &apos;&apos;
+            ok = bool(rest) and &apos;/&apos; not in rest and rest.lower().endswith(&apos;.csv&apos;)
+        if ok:
+            lines.append(&apos;%s\t%s\t%s&apos; % (key, obj[&apos;Size&apos;], obj.get(&apos;ETag&apos;, &apos;&apos;)))
+    for line in sorted(lines):
+        print(line)
+    return 0
+
+
+def read_listing(path):
+    with open(path) as handle:
+        return sorted(l.rstrip(&apos;\n&apos;) for l in handle if l.strip())
+
+
+def cmd_compare(args):
+    before = read_listing(args.before)
+    after = read_listing(args.after)
+    if before == after:
+        return 0
+    b = dict((l.split(&apos;\t&apos;)[0], l) for l in before)
+    a = dict((l.split(&apos;\t&apos;)[0], l) for l in after)
+    for key in sorted(set(a) | set(b)):
+        if a.get(key) != b.get(key):
+            print(&apos;changed since download: &apos; + key)
+    return 1
+
+
+def cmd_head(args):
+    data = json.loads(sys.stdin.read())
+    print(&apos;%s\t%s&apos; % (data[&apos;ContentLength&apos;], data.get(&apos;ETag&apos;, &apos;&apos;)))
+    return 0
+
+
+def cmd_size(args):
+    data = json.loads(sys.stdin.read())
+    print(data[&apos;ContentLength&apos;])
+    return 0
+
+
+def main():
+    raise_field_limit()
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest=&apos;cmd&apos;)
+    p = sub.add_parser(&apos;filter&apos;)
+    p.add_argument(&apos;--sstr&apos;, required=True)
+    p.add_argument(&apos;--sstr-name&apos;, required=True)
+    p.add_argument(&apos;--mapping&apos;, required=True)
+    p.add_argument(&apos;--completed-dir&apos;, required=True)
+    p.add_argument(&apos;--out-dir&apos;, required=True)
+    p.add_argument(&apos;--study-id&apos;, required=True)
+    p.add_argument(&apos;--expected&apos;, required=True, type=int)
+    p.add_argument(&apos;--merge&apos;, required=True, choices=[&apos;true&apos;, &apos;false&apos;])
+    p = sub.add_parser(&apos;listing&apos;)
+    p.add_argument(&apos;--prefix&apos;, required=True)
+    p.add_argument(&apos;--mode&apos;, required=True, choices=[&apos;exact&apos;, &apos;csv-children&apos;])
+    p = sub.add_parser(&apos;compare&apos;)
+    p.add_argument(&apos;--before&apos;, required=True)
+    p.add_argument(&apos;--after&apos;, required=True)
+    sub.add_parser(&apos;size&apos;)
+    sub.add_parser(&apos;head&apos;)
+    args = parser.parse_args()
+    handlers = {&apos;filter&apos;: cmd_filter, &apos;listing&apos;: cmd_listing,
+                &apos;compare&apos;: cmd_compare, &apos;size&apos;: cmd_size, &apos;head&apos;: cmd_head}
+    if args.cmd not in handlers:
+        parser.print_usage()
+        return 2
+    try:
+        return handlers[args.cmd](args)
+    except csv.Error as exc:
+        sys.stderr.write(&apos;error: csv parse failure: %s\n&apos; % exc)
+        return 2
+    except Exception as exc:
+        sys.stderr.write(&apos;error: %s\n&apos; % type(exc).__name__)
+        return 2
+
+
+if __name__ == &apos;__main__&apos;:
+    sys.exit(main())
+PY_EOF
+
+base_creds() { # restore the credentials the job started with (instance profile when none were set)
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  if [[ -n &quot;$BASE_AK&quot; ]]; then export AWS_ACCESS_KEY_ID=&quot;$BASE_AK&quot; AWS_SECRET_ACCESS_KEY=&quot;$BASE_SK&quot;; fi
+  if [[ -n &quot;$BASE_ST&quot; ]]; then export AWS_SESSION_TOKEN=&quot;$BASE_ST&quot;; fi
+}
+
+assume_role() { # role arn, session name; always assumed from the starting credentials, never chained
+  local out ak sk st
+  out=$(base_creds; aws sts assume-role --duration-seconds 3600 --role-arn &quot;$1&quot; --role-session-name &quot;$2&quot; \
+        --query &apos;Credentials.[AccessKeyId,SecretAccessKey,SessionToken]&apos; --output text)
+  read -r ak sk st &lt;&lt;&lt;&quot;$out&quot;
+  [[ -n &quot;$ak&quot; &amp;&amp; -n &quot;$sk&quot; &amp;&amp; -n &quot;$st&quot; ]] || die &quot;could not assume $1&quot;
+  export AWS_ACCESS_KEY_ID=&quot;$ak&quot; AWS_SECRET_ACCESS_KEY=&quot;$sk&quot; AWS_SESSION_TOKEN=&quot;$st&quot;
+}
+
+snapshot() { # output file: key&lt;TAB&gt;size&lt;TAB&gt;etag for the mapping and the allConcepts csv files
+  local out=&quot;$1&quot;
+  aws s3api list-objects-v2 --bucket &quot;$BUCKET&quot; --prefix &quot;$MAP_KEY&quot; --output json &lt;/dev/null \
+    | python3 -I &quot;$TOOL&quot; listing --prefix &quot;$MAP_KEY&quot; --mode exact &gt; &quot;$out.map&quot;
+  aws s3api list-objects-v2 --bucket &quot;$BUCKET&quot; --prefix &quot;$COMP_PREFIX&quot; --delimiter / --output json &lt;/dev/null \
+    | python3 -I &quot;$TOOL&quot; listing --prefix &quot;$COMP_PREFIX&quot; --mode csv-children &gt; &quot;$out.comp&quot;
+  [[ $(wc -l &lt; &quot;$out.map&quot;) -eq 1 ]] || die &quot;patient mapping $MAP_KEY not found&quot;
+  [[ $(wc -l &lt; &quot;$out.comp&quot;) -ge 1 ]] || die &quot;no allConcepts csv files under $COMP_PREFIX&quot;
+  cat &quot;$out.map&quot; &quot;$out.comp&quot; &gt; &quot;$out&quot;
+}
+
+local_size() { wc -c &lt; &quot;$1&quot; | tr -d &apos; &apos;; }
+head_line() { aws s3api head-object --bucket &quot;$BUCKET&quot; --key &quot;$1&quot; --output json &lt;/dev/null | python3 -I &quot;$TOOL&quot; head; }
+verify_source() { # key, size and etag from the initial listing, what was replaced so far
+  [[ &quot;$(head_line &quot;$1&quot;)&quot; == &quot;$2&quot;$&apos;\t&apos;&quot;$3&quot; ]] || die3 &quot;${1##*/} changed since the initial listing; $4&quot;
+}
+remote_size() { aws s3api head-object --bucket &quot;$BUCKET&quot; --key &quot;$1&quot; --output json &lt;/dev/null | python3 -I &quot;$TOOL&quot; size; }
+
+# 1. read the current subject list
+if [[ &quot;$SSTR_BUCKET&quot; == nih-nhlbi-* ]]; then
+  [[ &quot;$NHLBI_ACCOUNT&quot; =~ ^[0-9]{12}$ ]] || die &quot;NHLBI_ACCOUNT must be a 12 digit account number&quot;
+  (
+    assume_role &quot;arn:aws:iam::${NHLBI_ACCOUNT}:role/nih-nhlbi-TopMed-EC2Access-S3&quot; &quot;retire-subjects-sstr&quot;
+    aws s3 cp --only-show-errors &quot;$SSTR_S3_URL&quot; &quot;$WORK/in/sstr.txt&quot; &lt;/dev/null
+  )
+fi
+assume_role &quot;$DBGAP_ROLE&quot; &quot;retire-subjects&quot;
+if [[ &quot;$SSTR_BUCKET&quot; != nih-nhlbi-* ]]; then
+  aws s3 cp --only-show-errors &quot;$SSTR_S3_URL&quot; &quot;$WORK/in/sstr.txt&quot; &lt;/dev/null
+fi
+
+# 2. list, then download, the mapping and the allConcepts files
+snapshot &quot;$WORK/snapshot.tsv&quot;
+total=$(awk -F&apos;\t&apos; &apos;{s += $2} END {printf &quot;%.0f\n&quot;, s}&apos; &quot;$WORK/snapshot.tsv&quot;)
+if [[ &quot;$MERGE_INTO_MAIN&quot; == true ]]; then # each companion is written twice: its own output and the appended copy
+  comp_bytes=$(awk -F&apos;\t&apos; -v stem=&quot;${STUDY_ID}_allConcepts_new_search_with_data_analyzer&quot; \
+    &apos;{n = split($1, a, &quot;/&quot;); name = a[n]; if (name != stem &quot;.csv&quot; &amp;&amp; index(name, stem &quot;.&quot;) == 1 &amp;&amp; length(name) &gt; length(stem) + 5) s += $2} END {printf &quot;%.0f\n&quot;, s}&apos; &quot;$WORK/snapshot.tsv&quot;)
+  need=$(( (2 * total + comp_bytes) * 11 / 10 ))
+else
+  need=$(( 2 * total * 11 / 10 ))
+fi
+avail_kb=$(df -Pk &quot;$WORK&quot; | awk &apos;NR == 2 {print $4}&apos;)
+[[ &quot;$avail_kb&quot; =~ ^[0-9]+$ ]] || die &quot;could not read the free disk space of the workspace&quot;
+(( avail_kb * 1024 &gt;= need )) || die &quot;not enough free disk in the workspace: need about $(( (need + 1048575) / 1048576 )) MiB, have $(( avail_kb / 1024 )) MiB&quot;
+while IFS=$&apos;\t&apos; read -r key size _etag; do
+  [[ -n &quot;$key&quot; ]] || continue
+  if [[ &quot;$key&quot; == &quot;$MAP_KEY&quot; ]]; then dest=&quot;$WORK/in/data/$MAP_NAME&quot;; else dest=&quot;$WORK/in/completed/${key##*/}&quot;; fi
+  aws s3 cp --only-show-errors &quot;s3://$BUCKET/$key&quot; &quot;$dest&quot; &lt;/dev/null
+  [[ &quot;$(local_size &quot;$dest&quot;)&quot; == &quot;$size&quot; ]] || die &quot;downloaded size differs from listing for ${key##*/}; source is changing&quot;
+done &lt; &quot;$WORK/snapshot.tsv&quot;
+
+# 3. compute (refuses before anything is written to S3)
+rc=0
+python3 -I &quot;$TOOL&quot; filter --sstr &quot;$WORK/in/sstr.txt&quot; --sstr-name &quot;$SSTR_NAME&quot; \
+  --mapping &quot;$WORK/in/data/$MAP_NAME&quot; --completed-dir &quot;$WORK/in/completed&quot; \
+  --out-dir &quot;$WORK/out&quot; --study-id &quot;$STUDY_ID&quot; --expected &quot;$EXPECTED_REMOVED&quot; --merge &quot;$MERGE_INTO_MAIN&quot; || rc=$?
+if [[ $rc -ne 0 ]]; then
+  echo &quot;failed with status $rc; nothing uploaded&quot; &gt;&amp;2
+  exit &quot;$rc&quot;
+fi
+
+if [[ &quot;$APPLY&quot; != true ]]; then
+  echo &quot;dry run: nothing uploaded&quot;
+  exit 0
+fi
+
+# 4. apply: fresh credentials, recheck sources, back up, replace, verify
+assume_role &quot;$DBGAP_ROLE&quot; &quot;retire-subjects-apply&quot;
+snapshot &quot;$WORK/snapshot-apply.tsv&quot;
+python3 -I &quot;$TOOL&quot; compare --before &quot;$WORK/snapshot.tsv&quot; --after &quot;$WORK/snapshot-apply.tsv&quot; \
+  || die &quot;source objects changed since download; nothing was modified&quot;
+
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+BP_KEY=&quot;$ABV_LC/oldData/$STUDY_ID/retire-$STAMP&quot;
+BP=&quot;s3://$BUCKET/$BP_KEY&quot;
+BACKUP_STARTED=1
+
+while IFS=$&apos;\t&apos; read -r key size etag; do
+  [[ -n &quot;$key&quot; ]] || continue
+  if [[ &quot;$key&quot; == &quot;$MAP_KEY&quot; ]]; then sub=data; else sub=completed; fi
+  verify_source &quot;$key&quot; &quot;$size&quot; &quot;$etag&quot; &quot;nothing was replaced&quot;
+  aws s3 cp --only-show-errors &quot;s3://$BUCKET/$key&quot; &quot;$BP/$sub/${key##*/}&quot; &lt;/dev/null
+  [[ &quot;$(remote_size &quot;$BP_KEY/$sub/${key##*/}&quot;)&quot; == &quot;$size&quot; ]] || die &quot;backup size differs for ${key##*/}&quot;
+done &lt; &quot;$WORK/snapshot.tsv&quot;
+aws s3 cp --only-show-errors &quot;$WORK/out/removed.tsv&quot; &quot;$BP/removed.tsv&quot; &lt;/dev/null
+aws s3 cp --only-show-errors &quot;$WORK/out/report.json&quot; &quot;$BP/report.json&quot; &lt;/dev/null
+
+assume_role &quot;$DBGAP_ROLE&quot; &quot;retire-subjects-overwrite&quot;
+APPLY_STARTED=1
+while IFS=$&apos;\t&apos; read -r key size etag; do
+  [[ -n &quot;$key&quot; ]] || continue
+  if [[ &quot;$key&quot; == &quot;$MAP_KEY&quot; ]]; then sub=data; else sub=completed; fi
+  name=&quot;${key##*/}&quot;
+  if cmp -s &quot;$WORK/in/$sub/$name&quot; &quot;$WORK/out/$sub/$name&quot;; then
+    echo &quot;unchanged, not rewritten: $name&quot;
+    continue
+  fi
+  if [[ $REPLACED -eq 0 ]]; then done_note=&quot;nothing was replaced&quot;; else done_note=&quot;$REPLACED object(s) already replaced&quot;; fi
+  verify_source &quot;$key&quot; &quot;$size&quot; &quot;$etag&quot; &quot;$done_note&quot;
+  aws s3 cp --only-show-errors &quot;$WORK/out/$sub/$name&quot; &quot;s3://$BUCKET/$key&quot; &lt;/dev/null
+  REPLACED=$((REPLACED + 1))
+  [[ &quot;$(remote_size &quot;$key&quot;)&quot; == &quot;$(local_size &quot;$WORK/out/$sub/$name&quot;)&quot; ]] || die &quot;uploaded size differs for $name&quot;
+  echo &quot;replaced: $name&quot;
+done &lt; &quot;$WORK/snapshot.tsv&quot;
+
+echo &quot;applied: $REPLACED objects replaced&quot;
+echo &quot;backup prefix: $BP&quot;
+</command>
+      <configuredLocalRules/>
+    </hudson.tasks.Shell>
+  </builders>
+  <publishers/>
+  <buildWrappers/>
+</project>
